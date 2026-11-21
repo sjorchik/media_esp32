@@ -46,7 +46,7 @@ void park() {
   }
   uint8_t st = kCh376IntNone;
   d.getStatus(st);  // забрати подію підключення, якщо флешка вже стоїть (INT# → HIGH)
-  ch376_uart::park();
+  ch376_uart::park(true);  // M4c3: ISR лишаємо — експеримент рахує фронти INT# (фонове паркування ISR знімає)
   const uint32_t h2 = freeHeap();
   LOGI(TAG, "park: чіп host=%d на %u Бод, UART2 вимкнено; heap free: до %u, з драйвером %u, запарковано %u Б; статус при паркуванні 0x%02X; INT#=%d",
        d.host() ? 1 : 0, (unsigned)d.baud(), (unsigned)h0, (unsigned)h1, (unsigned)h2, (unsigned)st, uartChip().intLow() ? 0 : 1);

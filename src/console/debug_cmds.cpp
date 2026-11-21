@@ -28,7 +28,9 @@ constexpr const char* TAG = "dbg";
 // M4b4: DBG-команди файлового джерела (nav, shuf, resume, list, play, tag, decode…) адресуються активному SD або USB.
 SdSource& fileSrc() {
 #if ENABLE_USB_CH376
-  if (g_sources.current() == SrcId::USB) return g_usb;
+  if (g_sources.current() == SrcId::USB) {  // M4c3: файлове джерело USB існує лише поки USB активне
+    if (SdSource* u = g_usb.impl()) return *u;
+  }
 #endif
   return g_sd;
 }
@@ -44,7 +46,7 @@ void help() {
   LOGI(TAG, "Команди контракту: HELLO,%d GET SRC,<bt|sd|usb|off> PLAY PAUSE TOGGLE STOP NEXT PREV FNEXT FPREV SHUF,<0|1> REP,<0|1|2>", kProtoVer);
   LOGI(TAG, "Також: LVL,<bt|sd|usb>,<-40..0> (proto_ver=%d; показ: DBG,lvl)", kProtoVer);
   LOGI(TAG, "Формат: NAME,арг,… або $BODY*XX");
-  LOGI(TAG, "DBG,help | DBG,heap | DBG,heap,phases | DBG,heap,reset | DBG,tasks | DBG,state");
+  LOGI(TAG, "DBG,help | DBG,heap | DBG,heap,phases | DBG,heap,caps[,мітка] | DBG,heap,reset | DBG,tasks | DBG,state");
   LOGI(TAG, "DBG,tone[,Гц[,мс]] — тест-тон (лише при src=off), типово 440 Гц 1500 мс");
   LOGI(TAG, "DBG,media — присутність SD, сирий рівень card-detect, лічильники Inserted/Removed (прийнято/дубль/дребезг), state джерела");
 #if SKIP_TEST_CMDS
@@ -191,6 +193,12 @@ void DebugCmds::handle(const proto::Msg& m) {
   } else if (!strcasecmp(c, "heap")) {
     if (m.argc >= 2 && !strcasecmp(m.args[1], "phases")) {  // M4c1: мінімум free/largest по фазах
       HeapPhase::print();
+#if ENABLE_USB_CH376
+    } else if (m.argc >= 2 && !strcasecmp(m.args[1], "caps")) {  // M4c3: heap_caps 8BIT/INTERNAL; мітка стану — необовʼязковий аргумент
+      char ctx[48];
+      snprintf(ctx, sizeof ctx, "src=%s bt=%d usb=%d", srcName(g_sources.current()), DeviceState::btConnected() ? 1 : 0, DeviceState::usb() ? 1 : 0);
+      HeapPhase::printCaps(m.argc >= 3 ? m.args[2] : "dbg", ctx);
+#endif
     } else if (m.argc >= 2 && !strcasecmp(m.args[1], "reset")) {
       HeapPhase::reset();
       LOGI(TAG, "heap: лічильники фаз скинуто");
@@ -403,5 +411,6 @@ void DebugCmds::handle(const proto::Msg& m) {
     LOGW(TAG, "невідома DBG-команда '%s' (DBG,help)", c);
   }
 }
+
 
 

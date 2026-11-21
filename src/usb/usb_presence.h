@@ -12,6 +12,7 @@ void begin(uint32_t nowMs);                                          // післ
 void tick(uint32_t nowMs, bool btActive, uint32_t freeHeap);         // щоітерації loop; один короткий крок
 UsbPres state();
 UsbPres stateForOpen();                                              // Unknown, поки подію не оброблено
+bool mayOpen();                                                      // M4c3: чи пробувати відкрити том (Absent / підтверджене Unsupported — ні)
 bool takeChange(bool& flag);                                         // прапорець MEDIA usb змінився → викликач оновлює DeviceState і шле MEDIA
 void yield();                                                        // перед відкриттям тому: віддати порт
 void sessionOpened();
@@ -26,3 +27,4 @@ void dbgPrint();                                                     // DBG,usb,
 }  // namespace UsbPresence
 
 #endif  // ENABLE_USB_CH376
+

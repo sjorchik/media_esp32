@@ -4,12 +4,15 @@
 
 #include <Arduino.h>
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
+
+#include <new>
 
 #include "pins.h"
 #include "util/log.h"
@@ -19,6 +22,7 @@ namespace {
 SemaphoreHandle_t s_sem = nullptr;  // сигнал від ISR на INT# (двійковий); існує лише поки порт відкрито
 volatile uint32_t s_edges = 0;      // M4c2: спадні фронти INT# (ISR працює й при паркуванні, heap не коштує)
 bool s_isrOn = false;
+bool s_svcOwned = false;            // M4c3: сервіс GPIO-ISR встановили ми (тоді й знімаємо при паркуванні — таблиця ≈0,35 КБ heap)
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 uint32_t s_sleepAt = 0;             // коли востаннє віддавали процесор на 1 тік у спіні
 
@@ -33,7 +37,7 @@ inline void trPush(uint16_t v) {
 }
 
 // INT# CH376S: активний LOW, тримається до GET_STATUS. Фронт falling лише будить задачу; істина — рівень піна.
-void IRAM_ATTR intIsr() {
+void IRAM_ATTR intIsr(void*) {
   s_edges = s_edges + 1;
   BaseType_t w = pdFALSE;
   SemaphoreHandle_t sem = s_sem;
@@ -164,9 +168,24 @@ class UartLink : public Ch376Link {
 
 UartLink s_link;
 Ch376 s_drv(s_link);
-Ch376Fs s_fs(s_link);
-Ch376FileReader s_rd(s_fs);
 bool s_started = false;
+
+// M4c3: файловий шар M4b1 (Ch376Fs + Ch376FileReader ≈ 0,22 КБ) потрібен лише діагностиці DBG,usb*; живе на heap від першого звернення
+// до паркування/зупинки порту. Відкриття тому (UsbVolume) його не створює: resetFsKeepMode() працює лише з наявним.
+struct FsPair {
+  Ch376Fs fs;
+  Ch376FileReader rd;
+  explicit FsPair(Ch376Link& l) : fs(l), rd(fs) {}
+};
+FsPair* s_fsp = nullptr;
+FsPair& fsPair() {
+  if (!s_fsp) s_fsp = new FsPair(s_link);  // без винятків: нестача памʼяті → abort (обʼєкт малий, лише діагностика)
+  return *s_fsp;
+}
+void freeFs() {
+  delete s_fsp;
+  s_fsp = nullptr;
+}
 
 }  // namespace
 
@@ -207,11 +226,27 @@ void traceDump() {
   s_trN = s_trLost = 0;
 }
 
+// M4c3: ISR напряму через IDF (без attachInterrupt: таблиця __pinInterruptHandlers ядра Arduino — 0,48 КБ статичної RAM).
 void intWatch() {
   if (CH_INT_PIN < 0 || s_isrOn) return;
   pinMode(CH_INT_PIN, INPUT_PULLUP);
-  attachInterrupt(CH_INT_PIN, intIsr, FALLING);
+  const esp_err_t e = gpio_install_isr_service(0);  // ESP_ERR_INVALID_STATE: сервіс уже встановлено кимось іншим — не чіпаємо його
+  s_svcOwned = e == ESP_OK;
+  gpio_set_intr_type((gpio_num_t)CH_INT_PIN, GPIO_INTR_NEGEDGE);
+  gpio_isr_handler_add((gpio_num_t)CH_INT_PIN, intIsr, nullptr);
   s_isrOn = true;
+}
+
+// Зняти ISR і (якщо ми його ставили) сервіс GPIO-ISR: у паркуванні присутність читається за рівнем INT#, фронти не потрібні.
+void intUnwatch() {
+  if (!s_isrOn) return;
+  gpio_isr_handler_remove((gpio_num_t)CH_INT_PIN);
+  gpio_set_intr_type((gpio_num_t)CH_INT_PIN, GPIO_INTR_DISABLE);
+  if (s_svcOwned) {
+    gpio_uninstall_isr_service();
+    s_svcOwned = false;
+  }
+  s_isrOn = false;
 }
 
 void releaseSem() {
@@ -237,22 +272,27 @@ bool begin() {
   }
   s_sleepAt = micros();
   s_link.setBaudValue(baud);
-  s_fs.reset();
-  s_rd.reset();
+  if (s_fsp) {
+    s_fsp->fs.reset();
+    s_fsp->rd.reset();
+  }
   s_started = true;
   return true;
 }
 
 bool started() { return s_started; }
 
-void park() {
-  if (!s_started) return;
+void park(bool keepIsr) {
+  if (!s_started) {
+    freeFs();
+    return;
+  }
   releaseSem();
   trace(false);
   Serial2.end();  // звільняє RX-буфер
   s_started = false;
-  s_fs.reset();
-  s_rd.reset();
+  freeFs();
+  if (!keepIsr) intUnwatch();
 }
 
 void stop() {
@@ -269,12 +309,24 @@ int intLevel() {
   return digitalRead(CH_INT_PIN) == HIGH ? 1 : 0;
 }
 
+void resetFsKeepMode() {
+  if (!s_fsp) return;  // файлового шару немає — скидати нічого (після створення він стартує зі стандартним станом)
+  Ch376Fs& f = s_fsp->fs;
+  const bool m = f.useInt();
+  const uint32_t g = f.gapUs();
+  f.reset();
+  f.setUseInt(m);
+  f.setGapUs(g);
+  s_fsp->rd.reset();
+}
+
 Ch376& driver() { return s_drv; }
-Ch376Fs& fs() { return s_fs; }
-Ch376FileReader& reader() { return s_rd; }
+Ch376Fs& fs() { return fsPair().fs; }
+Ch376FileReader& reader() { return fsPair().rd; }
 Ch376Link& link() { return s_link; }
 
 }  // namespace ch376_uart
 
 #endif  // ENABLE_USB_CH376
+
 

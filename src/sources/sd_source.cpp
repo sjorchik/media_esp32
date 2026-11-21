@@ -94,13 +94,12 @@ Res SdSource::activate() {
   scanRetry_ = 0;
 #if ENABLE_USB_CH376
   if (prof_.ownsMount && !media_.mounted()) {  // USB (M4c2): без блокування app
-    const UsbPres p = UsbPresence::stateForOpen();
-    if (p == UsbPres::Absent || p == UsbPres::Unsupported) {  // присутність відома: без відкриття й без очікування 3 с
+    if (!UsbPresence::mayOpen()) {  // Absent або Unsupported, підтверджене повним відкриттям (M4c3): без відкриття й без очікування 3 с
       st_ = PlayState::Idle;
-      LOGI(TAG, "activate: флешки немає (присутність: %s)", usbPresName(p));
+      LOGI(TAG, "activate: флешки немає (присутність: %s)", usbPresName(UsbPresence::stateForOpen()));
       return Res::NoMedia;
     }
-    startOpen();  // Present/Unknown: STATE,usb,scan одразу, відкриття — кроками в loop()
+    startOpen();  // Present/Unknown і ще не підтверджене Unsupported: STATE,usb,scan одразу, відкриття — кроками в loop()
     return Res::Ok;
   }
 #endif
@@ -125,7 +124,6 @@ void SdSource::deactivate() {
   st_ = PlayState::Idle;
 #if ENABLE_USB_CH376
   if (prof_.ownsMount) {
-    applyStep(pol_.deactivate(), true);  // M4b4: MEDIA usb → 0, том і драйвер закрито
     // M4c1: ексклюзивність — усі ресурси USB (том, файл, каталоги, кеш, порт чіпа) вільні ДО activate() наступного джерела.
     media_.unmount();  // ідемпотентно (політика могла вважати том закритим)
     LOGI(TAG, "deactivate: ресурси USB %s%s", UsbVolume::get().held() ? "ЛИШИЛИСЬ ЗАЙНЯТИМИ" : "звільнено",
@@ -159,7 +157,7 @@ void SdSource::loop(uint32_t now) {
 #if ENABLE_USB_CH376
 // M4c1: під час скану USB app не чекає чергу команд 10 мс між порціями; черга обслуговується щоітерації (одна порція ≈ kScanSliceMs).
 bool SdSource::wantsFastLoop() const {
-  return kUsbScanFastLoop && prof_.ownsMount && active_ && st_ == PlayState::Scan && sus_ == Sus::None;
+  return prof_.ownsMount && active_ && st_ == PlayState::Scan && sus_ == Sus::None;
 }
 #endif
 
@@ -199,8 +197,7 @@ void SdSource::onMedia(MediaEvent ev) {
     UsbPresence::volumeLost();  // M4c2: присутність → Absent; MEDIA піде з onMediaChanged() (тому прапорець оновлюємо тут)
     bool f = false;
     if (UsbPresence::takeChange(f)) DeviceState::setUsb(f);
-    applyStep(pol_.removed(), false);  // том і драйвер закриваємо тут — сесії вже нема
-    media_.unmount();
+    media_.unmount();  // том і драйвер закриваємо тут — сесії вже нема
   } else {
     DeviceState::setSd(ins);
   }
@@ -225,19 +222,12 @@ Res SdSource::refreshMedia() {
 }
 
 #if ENABLE_USB_CH376
-// M4b4/M4c2: крок політики USB-носія. Прапорець MEDIA usb тепер веде UsbPresence (присутність, а не «змонтовано з треками»),
-// тож політика лише вирішує, чи закривати том.
-void SdSource::applyStep(const MediaStep& s, bool) {
-  if (s.release) media_.unmount();
-}
-
 // M4c2: повторне SRC,usb для активного джерела без тому (idle). Absent/Unsupported — як раніше лише ERR,no_media; інакше
 // відкриття стартує (Ok → менеджер пошле STATE,usb,scan).
 Res SdSource::retryMedia() {
   if (!prof_.ownsMount || !active_) return Res::NoMedia;
   if (st_ != PlayState::Idle) return Res::Ok;  // скан, відкриття або відтворення вже йдуть
-  const UsbPres p = UsbPresence::stateForOpen();
-  if (p == UsbPres::Absent || p == UsbPres::Unsupported) return Res::NoMedia;
+  if (!UsbPresence::mayOpen()) return Res::NoMedia;
   scanRetry_ = 0;
   startOpen();
   return Res::Ok;
@@ -258,11 +248,14 @@ void SdSource::startOpen() {
 void SdSource::openStep(uint32_t now) {
   if (open_ == Open::WaitHeap) {
     const uint32_t fr = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    if (fr < kUsbPreActivateFreeHeap && (uint32_t)(now - openT0_) < kUsbPreActivateWaitMs) return;
-    LOGI(TAG, "відкриття: чекав heap %u мс (free %u → %u Б)", (unsigned)(now - openT0_), (unsigned)openFree0_, (unsigned)fr);
+    const uint32_t el = (uint32_t)(now - openT0_);
+    // M4c3: після SRC,bt реконект може завершитись уже після перемикання (пік ≈10–14 КБ збігався з відкриттям USB → min_free 4,8 КБ):
+    // чекаємо, поки BT-лінк заспокоїться (не довше kUsbBtSettleMaxMs), а потім — звільнення heap як раніше.
+    const bool btBusy = g_bt.linkBusy();
+    if ((fr < kUsbPreActivateFreeHeap && el < kUsbPreActivateWaitMs) || (btBusy && el < kUsbBtSettleMaxMs)) return;
+    LOGI(TAG, "відкриття: чекав heap/BT %u мс (free %u → %u Б, BT зайнятий=%d)", (unsigned)el, (unsigned)openFree0_, (unsigned)fr, btBusy ? 1 : 0);
     if (!media_.mountBegin()) {
       open_ = Open::None;
-      pol_.mountResult(false);
       st_ = PlayState::Idle;
       g_sources.publishNow();  // STATE,usb,idle раніше за ERR
       Events::err(proto::errc::kNoMedia);
@@ -282,11 +275,9 @@ void SdSource::openStep(uint32_t now) {
   open_ = Open::None;
   LOGI(TAG, "відкриття USB завершено за %u мс: кроків %u, найдовший %u мс", (unsigned)(now - openT0_), (unsigned)openSteps_, (unsigned)openMaxMs_);
   if (r == IMedia::MountPoll::Done) {
-    pol_.mountResult(true);
     startScan();
     return;
   }
-  pol_.mountResult(false);
   st_ = PlayState::Idle;
   LOGI(TAG, "відкриття: носія немає");
   g_sources.publishNow();  // STATE,usb,idle раніше за ERR,no_media
@@ -349,10 +340,7 @@ void SdSource::startScan() {
   nav_.detach();  // перестановка живе в арені, яку скан перезаписує
   errRun_ = 0;
 #if ENABLE_USB_CH376
-  if (SRC_IS_USB) {
-    media_.scanBegin();  // M4c1: кеш секторів (heap) і фільтр getName() — лише на час скану
-    scanner_.setOnePass(kUsbScanOnePass);
-  }
+  if (SRC_IS_USB) media_.scanBegin();  // M4c1: кеш секторів (heap) — лише на час скану
 #endif
   if (SRC_IS_USB) media_.scanProfile(0);  // M4b4: профіль скану (лише USB)
   scanner_.start(media_, pl_);
@@ -394,7 +382,7 @@ void SdSource::finishScan(Scanner::St r) {
   Diag::logHeap(SRC_IS_USB ? "usb-scan" : "sd-scan");
 #if ENABLE_USB_CH376
   if (prof_.ownsMount)  // M4c1: найдовший крок = верхня межа затримки реакції на SRC/STOP (разом із очікуванням черги)
-    LOGI(TAG, "скан: найдовший крок %u мс, каталогів перечитано %u", (unsigned)s.advMaxMs, (unsigned)s.reread);
+    LOGI(TAG, "скан: найдовший крок %u мс", (unsigned)s.advMaxMs);
   if (prof_.ownsMount && s.wallMs > kUsbScanWarnMs)
     LOGW(TAG, "скан %u мс > %u мс: надто довгий (варіанти — у звіті M4b4)", (unsigned)s.wallMs, (unsigned)kUsbScanWarnMs);
 #endif
@@ -411,13 +399,12 @@ void SdSource::finishScan(Scanner::St r) {
   if (pl_.tracks() == 0) {
     st_ = PlayState::Idle;
 #if ENABLE_USB_CH376
-    if (prof_.ownsMount) applyStep(pol_.scanDone(0, false), true);  // порожня флешка: том закрито, MEDIA usb лишається 0
+    if (prof_.ownsMount) media_.unmount();  // порожня флешка: том закрито (прапорець MEDIA веде UsbPresence)
 #endif
     Events::err(proto::errc::kNoMedia, "empty");  // носій є, але mp3 немає
     return;
   }
 #if ENABLE_USB_CH376
-  if (prof_.ownsMount) applyStep(pol_.scanDone(pl_.tracks(), false), true);  // MEDIA usb → 1 (том змонтовано й є треки) до TRACK/FOLDER/META
 #endif
   nav_.attach(pl_.permBuf(), pl_.tracks());  // перестановка — у зарезервованому хвості арени
   // M5b1: збережений трек із позиції; запису/файлу нема → перший трек за каталогом із нуля. У shuffle він перший у колі.
@@ -449,7 +436,7 @@ void SdSource::scanFailed() {
   st_ = PlayState::Idle;  // якщо носій зник — Removed повідомить hot-plug
   const bool mounted = media_.mounted();
 #if ENABLE_USB_CH376
-  if (prof_.ownsMount) applyStep(pol_.scanDone(0, true), true);  // остаточний збій скану: том закрито
+  if (prof_.ownsMount) media_.unmount();  // остаточний збій скану: том закрито
 #endif
   if (mounted) Events::err(proto::errc::kReadFail, "scan");
 }
@@ -896,10 +883,7 @@ bool SdSource::rsmWrite(uint32_t off, uint32_t ms) {
     return false;
   }
   rsmLastOff_ = off;
-  if (SRC_IS_USB) media_.ioLock();  // M4b4: запис у флеш зупиняє кеш — на цей час UART чіпа не має передавати
-  const bool ok = ResumeStore::save(SRCPROF_(rsm), path, off, ms);
-  if (SRC_IS_USB) media_.ioUnlock();
-  return ok;
+  return ResumeStore::save(SRCPROF_(rsm), path, off, ms);  // M4c3: замок USB бере NvsStore (NvsGate), не джерело
 }
 
 // Поточна позиція декодера → NVS. periodic: лише якщо зсув змінився щонайменше на один кадр відносно останнього запису.
@@ -1357,6 +1341,7 @@ void SdSource::dbgResume(bool clear) {
     LOGI(TAG, "resume: зараз #%u зсув=%u Б час=%u мс, останній запис зсув=%u Б", (unsigned)cur_ + 1, (unsigned)off, (unsigned)ms,
          (unsigned)rsmLastOff_);
 }
+
 
 
 

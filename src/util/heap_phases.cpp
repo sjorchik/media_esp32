@@ -2,9 +2,17 @@
 
 #ifdef ARDUINO
 #include <esp_heap_caps.h>
+#include <Arduino.h>
 #include <esp_system.h>
+#include <stdio.h>
 
 #include "util/log.h"
+#endif
+
+#ifdef ARDUINO
+#if ENABLE_USB_CH376
+static inline uint32_t millis32() { return (uint32_t)millis(); }
+#endif
 #endif
 
 namespace {
@@ -55,7 +63,17 @@ void HeapPhase::reset() {
 }
 
 #ifdef ARDUINO
+#if ENABLE_USB_CH376
+namespace {
+HeapPhase::Phase s_lastPh = HeapPhase::SdAct;
+uint32_t s_lastPhMs = 0, s_wAt = 0, s_wMin = 0xFFFFFFFFu;
+}  // namespace
+#endif
 void HeapPhase::mark(Phase p) {
+#if ENABLE_USB_CH376
+  s_lastPh = p;
+  s_lastPhMs = millis32();
+#endif
   record(p, (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT), (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
@@ -68,4 +86,34 @@ void HeapPhase::print() {
     else LOGI("heap", "  %-10s замірів %u, мін. free %u, мін. largest %u", name((Phase)i), (unsigned)r.n, (unsigned)r.minFree, (unsigned)r.minLargest);
   }
 }
+
+#if ENABLE_USB_CH376
+void HeapPhase::printCaps(const char* label, const char* ctx) {
+  const uint32_t caps[2] = {MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL};
+  const char* nm[2] = {"8BIT", "INTERNAL"};
+  char line[200];
+  size_t n = 0;
+  line[0] = 0;
+  for (int i = 0; i < 2; i++) {
+    multi_heap_info_t in;
+    heap_caps_get_info(&in, caps[i]);
+    n += snprintf(line + n, sizeof line - n, "%s%s total=%u largest=%u min=%u blocks=%u", i ? " | " : "", nm[i], (unsigned)in.total_free_bytes,
+                  (unsigned)in.largest_free_block, (unsigned)in.minimum_free_bytes, (unsigned)in.free_blocks);
+  }
+  LOGI("heap", "caps[%s] %s | %s", label ? label : "-", ctx ? ctx : "", line);
+}
+
+void HeapPhase::watch(uint32_t nowMs, const char* ctx) {
+  if ((uint32_t)(nowMs - s_wAt) < 100) return;
+  s_wAt = nowMs;
+  const uint32_t mn = (uint32_t)esp_get_minimum_free_heap_size();
+  if (s_wMin == 0xFFFFFFFFu) s_wMin = mn;
+  if (mn + 256 > s_wMin) return;
+  int32_t ago = (int32_t)(nowMs - s_lastPhMs);  // фаза могла бути відмічена вже після «now» поточної ітерації
+  if (ago < 0) ago = 0;
+  LOGI("heap", "новий min_free %u (було %u); %s; остання фаза %s %u мс тому", (unsigned)mn, (unsigned)s_wMin, ctx ? ctx : "", name(s_lastPh),
+       (unsigned)ago);
+  s_wMin = mn;
+}
+#endif
 #endif

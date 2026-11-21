@@ -681,6 +681,107 @@ void test_pres_recover_when_chip_left_on_fast_baud() {
 
 }  // namespace
 
+
+// ---- M4c3: фонова перевірка «unsupported» → повне відкриття на першому SRC,usb; вердикт кешується до наступної події
+void test_m4c3_unsupported_first_open_allowed_then_cached() {
+  Rig r;
+  r.boot();
+  r.c.probeRes = UsbOpenFail::UnsupportedFs;  // фонова перевірка (2 Мбод без хешу) каже «unsupported»
+  r.c.insert();
+  r.run(1000);
+  TEST_ASSERT_EQUAL((int)UsbPres::Unsupported, (int)r.p.state());
+  TEST_ASSERT_TRUE(r.p.mayOpen());              // перше SRC,usb: повне відкриття дозволено
+  TEST_ASSERT_FALSE(r.p.unsupportedConfirmed());
+  r.p.yield();
+  r.p.openFailed(UsbOpenFail::UnsupportedFs);   // повне відкриття з самоперевіркою теж відмовило
+  r.p.sessionClosed(false);
+  TEST_ASSERT_EQUAL((int)UsbPres::Unsupported, (int)r.p.state());
+  TEST_ASSERT_TRUE(r.p.unsupportedConfirmed());
+  TEST_ASSERT_FALSE(r.p.mayOpen());             // повторні SRC,usb — без відкриття (швидка відповідь)
+  r.run(500);
+  TEST_ASSERT_FALSE(r.p.mayOpen());
+  TEST_ASSERT_EQUAL_INT(0, r.changes);          // прапорець MEDIA usb лишається 0
+}
+
+void test_m4c3_unsupported_false_negative_full_open_ok() {
+  Rig r;
+  r.boot();
+  r.c.probeRes = UsbOpenFail::UnsupportedFs;
+  r.c.insert();
+  r.run(1000);
+  TEST_ASSERT_TRUE(r.p.mayOpen());
+  r.p.yield();
+  r.p.sessionOpened();                          // повне відкриття вдалось: фонова перевірка помилилась
+  r.p.sessionClosed(false);
+  TEST_ASSERT_EQUAL((int)UsbPres::Present, (int)r.p.state());
+  TEST_ASSERT_FALSE(r.p.unsupportedConfirmed());
+  bool f = false;
+  TEST_ASSERT_TRUE(r.p.takeChange(f));          // прапорець змінюється лише за результатом повного відкриття
+  TEST_ASSERT_TRUE(f);
+}
+
+void test_m4c3_unsupported_verdict_reset_on_reinsert() {
+  Rig r;
+  r.boot();
+  r.c.probeRes = UsbOpenFail::UnsupportedFs;
+  r.c.insert();
+  r.run(1000);
+  r.p.yield();
+  r.p.openFailed(UsbOpenFail::NoPartition);
+  r.p.sessionClosed(false);
+  TEST_ASSERT_FALSE(r.p.mayOpen());
+  r.c.remove();                                 // виймання → Absent
+  r.run(500);
+  TEST_ASSERT_EQUAL((int)UsbPres::Absent, (int)r.p.state());
+  TEST_ASSERT_FALSE(r.p.unsupportedConfirmed());
+  r.c.insert();                                 // нове вставлення → новий вердикт фонової перевірки
+  r.run(1000);
+  TEST_ASSERT_EQUAL((int)UsbPres::Unsupported, (int)r.p.state());
+  TEST_ASSERT_FALSE(r.p.unsupportedConfirmed());
+  TEST_ASSERT_TRUE(r.p.mayOpen());              // знову перше відкриття після вставлення
+}
+
+void test_m4c3_absent_never_opens_and_unknown_opens() {
+  Rig r;
+  r.boot();
+  TEST_ASSERT_EQUAL((int)UsbPres::Absent, (int)r.p.state());
+  TEST_ASSERT_FALSE(r.p.mayOpen());
+  r.c.insert();                                 // подія ще не оброблена (INT# LOW) → стан невідомий → пробуємо
+  TEST_ASSERT_TRUE(r.p.mayOpen());
+}
+
+void test_m4c3_open_failures_other_than_fs_do_not_confirm() {
+  Rig r;
+  r.boot();
+  r.c.probeRes = UsbOpenFail::UnsupportedFs;
+  r.c.insert();
+  r.run(1000);
+  r.p.yield();
+  r.p.openFailed(UsbOpenFail::ReadError);       // збій чіпа/читання: нічого не відомо
+  r.p.sessionClosed(false);
+  TEST_ASSERT_FALSE(r.p.unsupportedConfirmed());
+  TEST_ASSERT_TRUE(r.p.mayOpen());
+}
+
+// ---- M4c3: присутність без активного USB: ніякого тому/сеансу, порт запаркований, MEDIA виставляється лише за подією INT#
+void test_m4c3_presence_without_active_usb() {
+  Rig r;
+  r.boot();
+  const long live0 = g_live;
+  for (int i = 0; i < 20; i++) {
+    r.c.insert();
+    r.run(600);
+    TEST_ASSERT_TRUE(r.lastFlag);
+    TEST_ASSERT_FALSE(r.c.open);
+    r.c.remove();
+    r.run(600);
+    TEST_ASSERT_FALSE(r.lastFlag);
+    TEST_ASSERT_FALSE(r.c.open);
+  }
+  TEST_ASSERT_EQUAL_INT(live0, g_live);          // автомат присутності не лишає heap-обʼєктів
+  TEST_ASSERT_TRUE(r.c.host);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_bring_ok_with_flash);
@@ -715,5 +816,12 @@ int main() {
   RUN_TEST(test_pres_init_gives_up_without_chip);
   RUN_TEST(test_pres_external_reset_triggers_reinit);
   RUN_TEST(test_pres_recover_when_chip_left_on_fast_baud);
+  RUN_TEST(test_m4c3_unsupported_first_open_allowed_then_cached);
+  RUN_TEST(test_m4c3_unsupported_false_negative_full_open_ok);
+  RUN_TEST(test_m4c3_unsupported_verdict_reset_on_reinsert);
+  RUN_TEST(test_m4c3_absent_never_opens_and_unknown_opens);
+  RUN_TEST(test_m4c3_open_failures_other_than_fs_do_not_confirm);
+  RUN_TEST(test_m4c3_presence_without_active_usb);
   return UNITY_END();
 }
+

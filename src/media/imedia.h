@@ -44,12 +44,8 @@ class IMedia {
   virtual void info(MediaInfo& out) = 0;
   // M4b4. Ідентифікатор тому (серійний номер ФС) для резюме USB; 0 = немає/не використовується (SD).
   virtual uint32_t volumeId() const { return 0; }
-  // M4b4. Короткий ексклюзивний доступ до чіпа (запис NVS зупиняє кеш флешу — у цей час передача по UART недопустима).
-  // Типово no-op (SD). Викликається з app; може блокувати не довше kUsbLockWaitMs.
   // M4b4. Профіль скану (DBG,usb,vscan): what 0 = почати облік, 1 = зупинити, 2 = вивести в лог (wallMs/busyMs — час скану зі статистики Scanner). SD: no-op.
   virtual void scanProfile(int what, uint32_t wallMs = 0, uint32_t busyMs = 0) { (void)what; (void)wallMs; (void)busyMs; }
-  virtual void ioLock() {}
-  virtual void ioUnlock() {}
 #if ENABLE_USB_CH376
   // M4c1. Тимчасові ресурси скану (USB: кеш секторів на heap, пропуск getName() для не-MP3). scanBegin() — перед Scanner::start,
   // scanEnd() — після завершення АБО переривання скану (ідемпотентно); у відтворенні ресурсів скану немає. SD: no-op.
@@ -65,6 +61,7 @@ class IMedia {
   virtual bool mounting() const { return false; }
 #endif
 };
+
 
 
 

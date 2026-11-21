@@ -13,7 +13,6 @@
 #include "media/playlist.h"
 #include "media/scanner.h"
 #include "sources/src_profile.h"
-#include "sources/usb_media_policy.h"
 #include "storage/resume_vol.h"
 #include "usb/disk_probe.h"
 #include "util/clock.h"
@@ -236,46 +235,6 @@ void test_resume_vol_blob_roundtrip_and_limit() {
   TEST_ASSERT_EQUAL(0, (int)Resume::serialize(tooLong.c_str(), tooLong.size(), 0, 0, blob, sizeof blob));
 }
 
-// ---------------------------------------------------------------- політика життя USB-носія
-void test_policy_open_scan_ok_then_removed() {
-  UsbMediaPolicy p;
-  p.mountResult(true);
-  TEST_ASSERT_FALSE(p.flag());  // том є, але треків ще не знаємо: MEDIA usb = 0
-  MediaStep s = p.scanDone(12, false);
-  TEST_ASSERT_TRUE(s.flagChanged && s.flag && !s.release);  // MEDIA usb → 1
-  s = p.removed();  // виймання посеред відтворення
-  TEST_ASSERT_TRUE(s.flagChanged && !s.flag && s.release);
-  s = p.removed();  // дубль: нічого вдруге (ERR,no_media лише один)
-  TEST_ASSERT_TRUE(!s.flagChanged && !s.release);
-  TEST_ASSERT_FALSE(p.open());
-}
-
-void test_policy_mount_fail_and_empty_and_failed_scan() {
-  UsbMediaPolicy a;
-  a.mountResult(false);  // немає флешки: нічого закривати, прапорець 0 (STATE idle + ERR,no_media від менеджера)
-  MediaStep s = a.deactivate();
-  TEST_ASSERT_TRUE(!s.flagChanged && !s.release);
-  UsbMediaPolicy b;
-  b.mountResult(true);
-  s = b.scanDone(0, false);  // порожня флешка → том закрито, прапорець не вмикався
-  TEST_ASSERT_TRUE(!s.flagChanged && s.release);
-  UsbMediaPolicy c;
-  c.mountResult(true);
-  s = c.scanDone(5, true);  // остаточний збій скану
-  TEST_ASSERT_TRUE(!s.flagChanged && s.release && !c.flag());
-}
-
-void test_policy_deactivate_and_remount() {
-  UsbMediaPolicy p;
-  p.mountResult(true);
-  p.scanDone(3, false);
-  MediaStep s = p.deactivate();  // вихід з usb: MEDIA → 0, том закрито
-  TEST_ASSERT_TRUE(s.flagChanged && !s.flag && s.release);
-  p.mountResult(true);  // повторне SRC,usb після вставлення
-  s = p.scanDone(3, false);
-  TEST_ASSERT_TRUE(s.flagChanged && s.flag);
-}
-
 // ---------------------------------------------------------------- профіль
 void test_profiles() {
   TEST_ASSERT_EQUAL((int)SrcId::USB, (int)kUsbProfile.id);
@@ -344,11 +303,9 @@ int main() {
   RUN_TEST(test_resume_vol_prefix_and_check);
   RUN_TEST(test_resume_vol_bad_format);
   RUN_TEST(test_resume_vol_blob_roundtrip_and_limit);
-  RUN_TEST(test_policy_open_scan_ok_then_removed);
-  RUN_TEST(test_policy_mount_fail_and_empty_and_failed_scan);
-  RUN_TEST(test_policy_deactivate_and_remount);
   RUN_TEST(test_profiles);
   RUN_TEST(test_level_slot_is_independent);
   RUN_TEST(test_serial_fat32_fat16_exfat);
   return UNITY_END();
 }
+

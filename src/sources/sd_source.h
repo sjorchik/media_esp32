@@ -8,7 +8,6 @@
 #include "media/shuffle.h"
 #include "sources/isource.h"
 #include "sources/src_profile.h"
-#include "sources/usb_media_policy.h"
 
 // Профіль джерела (M4b4): у збірці без USB — константа SD (код як до M4b4), інакше — поле екземпляра.
 #if ENABLE_USB_CH376
@@ -87,7 +86,6 @@ class SdSource : public ISource {
   void finishScan(Scanner::St r);
   void scanFailed();                       // M5c3: повтор скану або idle (після відкладеного вердикту)
 #if ENABLE_USB_CH376
-  void applyStep(const MediaStep& s, bool emit);  // M4b4/M4c2: крок політики USB-носія: лише закриття тому (прапорець MEDIA веде UsbPresence)
   // M4c2: неблокуюче відкриття USB. activate()/retryMedia() лише стартують (STATE scan одразу); loop() робить кроки.
   enum class Open : uint8_t { None, WaitHeap, Mounting };
   void startOpen();
@@ -141,7 +139,6 @@ class SdSource : public ISource {
   Mp3Player& dec_;                         // M4b4: спільний декодер (не член: задача mp3 одна на SD і USB)
 #if ENABLE_USB_CH376
   const SrcProfile& prof_;
-  UsbMediaPolicy pol_;                     // лише для prof_.ownsMount
   Open open_ = Open::None;                 // M4c2: фаза відкриття USB
   uint32_t openT0_ = 0, openFree0_ = 0, openSteps_ = 0, openMaxMs_ = 0;
 #endif
@@ -187,6 +184,7 @@ class SdSource : public ISource {
   bool rdOpen_ = false;
   uint32_t rdBytes_ = 0, rdBusyUs_ = 0, rdT0_ = 0;
 };
+
 
 
 

@@ -22,6 +22,7 @@
 #include "storage/nvs_store.h"
 #include "storage/storage_dbg.h"
 #include "util/diag.h"
+#include "util/heap_phases.h"
 #include "util/log.h"
 
 // btInUse() визначає саме ядро Arduino (esp32-hal-bt.c, повертає true для збірки з BT),
@@ -57,6 +58,9 @@ void setup() {
 
   Diag::registerTask("app", xTaskGetCurrentTaskHandle());
   NvsStore::begin();
+#if ENABLE_USB_CH376
+  UsbVolume::installNvsGate();  // M4c3: записи NVS при активному USB йдуть під замком USB-тому
+#endif
   BootGuard::init();  // захист від петлі аварій: до будь-якого відновлення резюме
   DeviceState::init();
   g_audio.begin();
@@ -74,8 +78,14 @@ void setup() {
   UsbPresence::begin(millis());  // M4c2: фонова ініціалізація чіпа CH376S через kUsbPresInitDelayMs — READY/HB і інші джерела не чекають
 #endif
   Diag::logHeap("boot-no-bt");
+#if ENABLE_USB_CH376
+  HeapPhase::printCaps("boot-no-bt", "");
+#endif
   g_bt.startStack();  // BT-стек піднімається один раз; після цього лишається ініціалізованим
   Diag::logHeap("boot");
+#if ENABLE_USB_CH376
+  HeapPhase::printCaps("bt-started", "");
+#endif
   Diag::logTasks();
 #if AUTO_RESUME_SOURCE
   g_sources.resumeLast();  // у режимі захисту ігнорується всередині
@@ -100,7 +110,15 @@ void loop() {
   BootGuard::tick(now);      // через kBootStableMs лічильник аварій → 0
   StorageDbg::service();     // DBG boot/settings виконує loopTask
   Diag::tick(now);
+#if ENABLE_USB_CH376
+  {  // M4c3: сторож глобального min_free (знаходить фазу)
+    char ctx[40];
+    snprintf(ctx, sizeof ctx, "src=%s pres=%s", srcName(g_sources.current()), usbPresName(UsbPresence::state()));
+    HeapPhase::watch(now, ctx);
+  }
+#endif
 }
+
 
 
 

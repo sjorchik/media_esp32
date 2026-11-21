@@ -33,8 +33,6 @@ class UsbMedia final : public IMedia {
   void scanProfile(int what, uint32_t wallMs = 0, uint32_t busyMs = 0) override;
   void scanBegin() override;  // M4c1: кеш секторів (heap) + пропуск getName() для не-MP3
   void scanEnd() override;    // M4c1: знімок профілю, звільнення кеша (ідемпотентно)
-  void ioLock() override;
-  void ioUnlock() override;
 
   UsbOpenFail lastFail() const { return fail_; }
   uint32_t baud() const { return baud_; }
@@ -46,9 +44,9 @@ class UsbMedia final : public IMedia {
   uint32_t serial_ = 0, baud_ = 0, openMs_ = 0;
   uint8_t fsType_ = 0;
   uint32_t partSectors_ = 0;
-  bool locked_ = false;
 };
 
 #endif  // ENABLE_USB_CH376
+
 
 

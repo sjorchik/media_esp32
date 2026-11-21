@@ -289,3 +289,12 @@ SdFat не потокобезпечний: усі виклики серіалі�
 - **`SRC,usb`.** Присутність `absent`/`unsupported` — `STATE,usb,idle` + `ERR,no_media` одразу (без ≈3 с очікування); `present`/невідомо — `STATE,usb,scan` одразу, далі кроки: чекання heap після BT (до `kUsbPreActivateWaitMs`), bring-up 1 Мбод → 2 Мбод із хешем → ємність → розділ → SdFat → скан. Кожен крок — одна коротка дія з таймерами між ними; винятки: відкат після збою CHECK_EXIST (≈0,1–0,4 с), узгодження швидкості (≈50 мс), `probeDisk`, SdFat `begin`. Перемикання на інше джерело перериває відкриття (`UsbVolume::openAbort`) і паркує чіп.
 - **Запасний режим** `USB_PRESENCE_MODE=2` (`esp32dev_usb_poll`): wake → GET_STATUS → park раз на `kUsbPresPollMs` (3 с), лише коли активне не BT. `0` — присутність лише від `open()`.
 - Перевірка на залізі: `hwcheck_M4c2.md`, підсумок: `report_M4c2.md`.
+
+
+## 16. USB: дієта heap і замок NVS (M4c3)
+- Файлове USB-джерело (`UsbSource`) і `UsbVolume` живуть на heap лише поки USB активний (`activate()` → створення, `deactivate()` → знищення); статика — ≈24 Б.
+- Файловий шар M4b1, `disk()` діагностики — на heap за першим зверненням; ISR INT# напряму через IDF (без `attachInterrupt`), у паркуванні знімається (крім `DBG,usb,park`).
+- Усі записи NVS проходять через `NvsGate` (`storage/nvs_gate.*`): при активному USB береться замок USB-тому.
+- `SRC,usb` при фоновому `unsupported`: перше відкриття повне (з самоперевіркою); вердикт кешується до наступного вставлення/виймання.
+- `DBG,heap,caps[,мітка]` (збірки з USB): heap_caps 8BIT/INTERNAL; у логу з'являються рядки «новий min_free … остання фаза …».
+- Прибрано: `UsbMediaPolicy`, `USB_SCAN_STAGE` (кроки 1–5, env `esp32dev_usb_s1..s4`), режим одного проходу Scanner, `ioLock/ioUnlock`.

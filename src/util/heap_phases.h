@@ -1,6 +1,8 @@
 #pragma once
 #include <stdint.h>
 
+#include "config.h"
+
 // M4c1. Мінімум heap по фазах життєвого циклу джерел (DBG,heap,phases | DBG,heap,reset). Для кожної фази зберігаються
 // кількість замірів, мінімум вільного heap (free) і мінімум найбільшого вільного блоку (largest), що спостерігались.
 // Заміри — на межах фаз (mark) і періодично під час скану (SdSource, kHeapSamplePeriodMs); без затримок і блокувань.
@@ -37,8 +39,16 @@ void reset();
 #ifdef ARDUINO
 void mark(Phase p);   // заміряти heap зараз і записати у фазу p
 void print();         // DBG,heap,phases: по рядку на фазу (короткі рядки)
+#if ENABLE_USB_CH376
+// M4c3. DBG,heap,caps[,мітка]: heap_caps для MALLOC_CAP_8BIT і MALLOC_CAP_INTERNAL (вільно, найбільший блок, мін. вільно, блоків).
+void printCaps(const char* label, const char* ctx);
+// M4c3. Сторож глобального min_free: раз на 100 мс; нове мінімальне значення (на ≥256 Б нижче попереднього) логується з контекстом
+// (джерело, присутність, остання фаза й скільки мс тому) — так знаходиться фаза, що дала min_free. Без блокувань.
+void watch(uint32_t nowMs, const char* ctx);
+#endif
 #else
 inline void mark(Phase) {}
 #endif
 
 }  // namespace HeapPhase
+

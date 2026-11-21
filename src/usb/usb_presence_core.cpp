@@ -43,6 +43,7 @@ void UsbPresenceCore::invalidate(uint32_t now) {
 
 void UsbPresenceCore::setState(UsbPres s) {
   st_ = s;
+  unsupFull_ = false;  // будь-який новий вердикт (подія вставлення/виймання, probe, сеанс) скасовує кеш «підтверджено повним відкриттям»
   if (s != UsbPres::Unknown) {
     recheck_ = false;
     force_ = false;
@@ -62,9 +63,17 @@ void UsbPresenceCore::openFailed(UsbOpenFail f) {
     case UsbOpenFail::NoMedia: setState(UsbPres::Absent); break;
     case UsbOpenFail::UnsupportedFs:
     case UsbOpenFail::NoPartition:
-    case UsbOpenFail::MountFailed: setState(UsbPres::Unsupported); break;
+    case UsbOpenFail::MountFailed:
+      setState(UsbPres::Unsupported);
+      unsupFull_ = true;  // M4c3: повне відкриття з самоперевіркою теж відмовило — вердикт остаточний до наступної події
+      break;
     default: break;  // збій чіпа/памʼяті/читання: що з флешкою — невідомо, стан не чіпаємо
   }
+}
+
+bool UsbPresenceCore::mayOpen() {
+  const UsbPres p = stateForOpen();  // Unknown, поки подію не оброблено: тоді пробуємо (стан міг застаріти)
+  return !(p == UsbPres::Absent || (p == UsbPres::Unsupported && unsupFull_));
 }
 
 void UsbPresenceCore::sessionClosed(bool recheck) {
@@ -347,3 +356,4 @@ void UsbPresenceCore::tick(const UsbPresEnv& env) {
 }
 
 #endif  // ENABLE_USB_CH376
+

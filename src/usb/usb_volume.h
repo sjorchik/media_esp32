@@ -17,6 +17,8 @@ class FsVolume;
 class FsFile;
 class Ch376SdDevice;
 class UsbVolume;
+template <class T>
+class LazySlot;
 
 struct UsbVolInfo {
   UsbOpenFail fail = UsbOpenFail::None;
@@ -71,12 +73,19 @@ struct UsbScanProf {
   uint8_t cSlots = 0;
   uint32_t cReqs = 0, cUnique = 0, cWould = 0, cSeq = 0, cSame = 0, cJump = 0;
   uint32_t cHits = 0, cMiss = 0, cEvict = 0, cRa = 0;
-  uint32_t nameSkips = 0;                          // файли, для яких getName() пропущено (суфікс 8.3 не MP3)
 };
 
 class UsbVolume {
  public:
+  // M4c3: обʼєкт (≈0,35 КБ) живе на heap лише поки USB потрібен (активне джерело USB, DBG,usb*): acquire() створює, drop() знищує, коли
+  // нічого не відкрито. get() створює за потреби (нестача памʼяті → abort: лише діагностичні шляхи; джерело USB викликає acquire() і
+  // відмовляє активацію). Мʼютекс USB-тому статичний і створюється разом з першим обʼєктом.
   static UsbVolume& get();
+  static bool acquire();
+  static void drop();
+  static bool exists();
+  static bool busy();            // сеанс відкривається/відкритий (без мʼютекса): для NvsGate
+  static void installNvsGate();  // підключити замок USB до NvsStore (викликати раз у setup після NvsStore::begin)
 
   // Запуск драйвера (2 Мбод з самоперевіркою, інакше 1 Мбод), розбір розділу, монтування. false — причина в out.fail
   // (і окремим логом). Після відмови все звільнено, порт закрито.
@@ -121,22 +130,22 @@ class UsbVolume {
   void profEnd();
   const UsbScanProf& prof() const { return prof_; }
 
-  // M4c1: тимчасові ресурси скану. scanBegin(): кеш секторів на heap (kUsbScanCacheSlots, 0 = лише лічильники) і фільтр getName();
-  // scanEnd(): знімок лічильників у профіль, звільнення кеша, зняття фільтра (ідемпотентно; і при перериванні скану).
+  // M4c1: тимчасові ресурси скану. scanBegin(): кеш секторів на heap (kUsbScanCacheSlots);
+  // scanEnd(): знімок лічильників у профіль, звільнення кеша (ідемпотентно; і при перериванні скану).
   void scanBegin();
   void scanEnd();
   void scanTune();  // M4c1: під час скану розширює кеш секторів до kUsbScanCacheSlots, коли heap дозволяє (після BT→USB)
   // Чи тримає щось (том, файл, каталоги, кеш, порт чіпа). Для перевірки ексклюзивності після deactivate (бере мʼютекс).
   bool held() const;
 
-  // M4b4: ексклюзивний доступ до чіпа ззовні (запис NVS зупиняє кеш флешу: UART-обмін у цей час недопустимий).
-  bool lockFor(uint32_t ms);
-  void unlock();
+  // M4c3: запис NVS бере замок USB-тому сам через NvsGate (storage/nvs_gate.h); ioLock/lockFor джерела прибрано.
 
   UsbFileReader& reader() { return rd_; }
 
  private:
+  friend class LazySlot<UsbVolume>;
   UsbVolume();
+  bool idle() const;  // нічого не відкрито/не відкривається (без мʼютекса; викликати під ним)
   void release();
   void closeDirs();
   bool afterSession(UsbOpenFail f, uint32_t t0, UsbVolInfo& out);  // SdFat-етап і підсумок open()/openStep()
@@ -149,7 +158,6 @@ class UsbVolume {
   uint32_t serial_ = 0;
   UsbScanProf prof_;
   uint32_t base0_[3] = {0, 0, 0};  // BlockDevStats (calls, sectors, cmds) на початок скану
-  bool mp3Only_ = false;           // M4c1: dirNext не читає довге імʼя файлів із суфіксом 8.3 ≠ MP3 (лише під час скану)
   UsbFileReader rd_;
   IUsbOpenHw* hw_ = nullptr;  // M4c2: апаратура відкриття по кроках (heap лише на час відкриття)
   bool opening_ = false;
@@ -160,6 +168,7 @@ class UsbVolume {
 static_assert(sizeof(UsbOpenInfo) <= 160, "UsbOpenInfo завеликий для статичної памʼяті");
 
 #endif  // ENABLE_USB_CH376
+
 
 
 

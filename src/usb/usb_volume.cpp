@@ -20,8 +20,10 @@
 #include "usb/ch376_uart.h"
 #include "usb/usb_bringup.h"
 #include "usb/usb_chip_uart.h"
+#include "storage/nvs_gate.h"
 #include "usb/usb_presence.h"
 #include "util/heap_phases.h"
+#include "util/lazy_slot.h"
 #include "util/log.h"
 
 namespace {
@@ -83,15 +85,7 @@ class UartOpenHw final : public IUsbOpenHw {
 
   Ch376Err bringUp(uint32_t baud) override {
     Ch376& d = ch376_uart::driver();
-    {  // скид чіпа закриває файл M4b1; режим очікування зберігаємо (як у DBG,usb,init)
-      Ch376Fs& fs = ch376_uart::fs();
-      const bool m = fs.useInt();
-      const uint32_t g = fs.gapUs();
-      fs.reset();
-      fs.setUseInt(m);
-      fs.setGapUs(g);
-      ch376_uart::reader().reset();
-    }
+    ch376_uart::resetFsKeepMode();  // скид чіпа закриває файл M4b1; режим очікування зберігаємо (як у DBG,usb,init)
     disk_->reset();
     disk_->setSecPerCmd(kCh376SectorsPerCmd);
     const uint32_t t0 = micros();
@@ -118,15 +112,7 @@ class UartOpenHw final : public IUsbOpenHw {
 
   // M4c2: bringUp по кроках (UsbBringUp над UartChip) — той самий порядок, що в bringUp(), але очікування таймерами.
   void bringBegin(uint32_t baud) override {
-    {
-      Ch376Fs& fs = ch376_uart::fs();
-      const bool m = fs.useInt();
-      const uint32_t g = fs.gapUs();
-      fs.reset();
-      fs.setUseInt(m);
-      fs.setGapUs(g);
-      ch376_uart::reader().reset();
-    }
+    ch376_uart::resetFsKeepMode();
     disk_->reset();
     disk_->setSecPerCmd(kCh376SectorsPerCmd);
     reqBaud_ = baud;
@@ -192,9 +178,48 @@ UsbVolume::UsbVolume() : rd_(*this) {
   if (!s_mtx) s_mtx = xSemaphoreCreateRecursiveMutex();
 }
 
+namespace {
+LazySlot<UsbVolume> s_slot;  // M4c3: обʼєкт тому на heap лише поки USB потрібен
+
+// M4c3: замок для NvsGate — той самий мʼютекс, що й у Lk, але без доступу до обʼєкта (він може бути знищений між викликами).
+bool gateActive() { return UsbVolume::busy(); }
+bool gateLock(uint32_t ms) { return s_mtx && xSemaphoreTakeRecursive(s_mtx, pdMS_TO_TICKS(ms)) == pdTRUE; }
+void gateUnlock() {
+  if (s_mtx) xSemaphoreGiveRecursive(s_mtx);
+}
+const NvsGate::Hooks kGateHooks{gateActive, gateLock, gateUnlock};
+}  // namespace
+
+void UsbVolume::installNvsGate() { NvsGate::install(&kGateHooks); }
+
+bool UsbVolume::acquire() { return s_slot.acquire(); }
+
 UsbVolume& UsbVolume::get() {
-  static UsbVolume v;
-  return v;
+  if (!s_slot.exists() && !acquire()) {
+    LOGE(TAG, "немає памʼяті для UsbVolume");
+    abort();
+  }
+  return *s_slot.get();
+}
+
+bool UsbVolume::exists() { return s_slot.exists(); }
+
+bool UsbVolume::busy() {
+  const UsbVolume* v = s_slot.get();
+  return v && (v->opening_ || v->vol_ || v->ses_.isOpen());
+}
+
+bool UsbVolume::idle() const {
+  if (vol_ || file_ || opening_ || ses_.isOpen() || hw_) return false;
+  for (int i = 0; i < kUsbDirHandles; i++)
+    if (dirs_[i]) return false;
+  return true;
+}
+
+void UsbVolume::drop() {
+  Lk g(0);  // мʼютекс чужий (консоль, запис NVS) — не знищуємо, спробує наступний deactivate
+  if (!g.ok) return;
+  s_slot.drop([](UsbVolume& v) { return v.idle(); });  // мʼютекс статичний: Lk знімається після знищення обʼєкта
 }
 
 bool UsbVolume::present() const {
@@ -206,12 +231,6 @@ bool UsbVolume::presentNoWait() const {
   Lk g(0);
   if (!g.ok) return true;  // чіп зайнятий обміном — пристрій явно відповідає
   return vol_ && ses_.isOpen() && ses_.dev()->present();
-}
-
-bool UsbVolume::lockFor(uint32_t ms) { return s_mtx && xSemaphoreTakeRecursive(s_mtx, pdMS_TO_TICKS(ms)) == pdTRUE; }
-
-void UsbVolume::unlock() {
-  if (s_mtx) xSemaphoreGiveRecursive(s_mtx);
 }
 
 bool UsbVolume::open(UsbVolInfo& out) {
@@ -407,7 +426,7 @@ static uint8_t pickSlots(uint32_t freeNow) {
 
 void UsbVolume::scanTune() {
   Lk lk(0);  // без очікування: це лише керування розміром кешу
-  if (!lk.ok || !vol_ || !ses_.isOpen() || !kUsbScanCacheSlots) return;
+  if (!lk.ok || !vol_ || !ses_.isOpen()) return;
   Ch376BlockDev* bd = ses_.dev();
   const uint8_t cur = bd->cacheSlots();
   const uint32_t freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
@@ -428,14 +447,13 @@ void UsbVolume::scanTune() {
 
 void UsbVolume::scanBegin() {
   Lk lk;
-  mp3Only_ = kUsbScanSkipName;
   if (!lk.ok || !vol_ || !ses_.isOpen()) return;
   // Розмір кешу — за вільним heap: після BT→USB пам'ять BT звільняється асинхронно ще ≈2 с (розрив A2DP), тож free на старті
   // скану може бути ≈11 КБ. Беремо найбільший розмір, після якого free ≥ kUsbScanHeapReserve; scanTune() розширить згодом.
   const uint32_t freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
   const uint8_t slots = pickSlots(freeNow);
   const uint8_t ra = kUsbScanReadAhead < slots ? kUsbScanReadAhead : (slots ? slots : 1);
-  if (kUsbScanCacheSlots && !slots) LOGW(TAG, "scan: мало heap (%u Б) — кеш секторів вимкнено, скан повільний", (unsigned)freeNow);
+  if (!slots) LOGW(TAG, "scan: мало heap (%u Б) — кеш секторів вимкнено, скан повільний", (unsigned)freeNow);
   else if (slots < kUsbScanCacheSlots) LOGW(TAG, "scan: мало heap (%u Б) — кеш секторів %u замість %u слотів", (unsigned)freeNow, (unsigned)slots, (unsigned)kUsbScanCacheSlots);
   if (!ses_.dev()->cacheOpen(slots, ra)) LOGW(TAG, "scan: не вистачило heap на кеш секторів — скан без кеша");
 }
@@ -443,7 +461,6 @@ void UsbVolume::scanBegin() {
 void UsbVolume::scanEnd() {
   Lk lk;
   profEnd();  // знімок лічильників (кеш ще живий)
-  mp3Only_ = false;
   if (ses_.isOpen()) ses_.dev()->cacheClose();
 }
 
@@ -583,22 +600,6 @@ int UsbVolume::dirNext(int h, char* name, size_t cap, bool& nameOk, bool& isDir,
   if (prof_.on) prof_.entries++;
   isDir = ent.isDir();
   hidden = ent.isHidden();
-#if USB_SCAN_SFN
-  if (mp3Only_ && !isDir && cap > 0) {  // M4c1: довге імʼя (дорого: SdFat перечитує службові записи) потрібне лише кандидатам у MP3
-    char sfn[16];
-    const size_t m = ent.getSFN(sfn, sizeof sfn);  // 8.3: «NAME~1.MP3»; для exFAT і невдачі — 0 (тоді звичайний getName)
-    if (m > 0 && m < sizeof sfn) {
-      const char* dot = strrchr(sfn, '.');
-      if (!dot || strcasecmp(dot + 1, "mp3") != 0) {  // суфікс 8.3 береться з довгого імені, тож це точно не *.mp3
-        name[0] = 0;
-        nameOk = true;  // імʼя «порожнє, але коректне»: Scanner відкине його як не-MP3 (без longName)
-        if (prof_.on) prof_.nameSkips++;
-        ent.close();
-        return 1;
-      }
-    }
-  }
-#endif
   const size_t n = ent.getName(name, cap);
   nameOk = n > 0 && n < cap;
   if (!nameOk) name[0] = 0;
@@ -705,6 +706,7 @@ bool UsbFileReader::seek(uint32_t p) {
 }
 
 #endif  // ENABLE_USB_CH376
+
 
 
 

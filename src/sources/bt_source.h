@@ -14,6 +14,8 @@ class BtSource : public ISource {
  public:
   SrcId id() const override { return SrcId::BT; }
   bool begin() override;          // кільце, NVS (збережений пристрій); стек ще не стартує
+  // M4c3: лише читання. true — BT-лінк підіймається (запит реконекту надіслано) або піднятий (розрив ще не завершено): ≈10–14 КБ heap зайняті/займатимуться.
+  bool linkBusy() const { return conn_ || connecting_; }
   void startStack();              // після Link::begin(): піднімає BT і лишає ініціалізованим
   Res activate() override;
   void deactivate() override;

@@ -15,14 +15,14 @@ class IUsbChip {
  public:
   virtual ~IUsbChip() {}
 
-  // INT# (GPIO, активний LOW; рівень 0 тримається до GET_STATUS) і лічильник спадних фронтів з ISR. Працюють і при вимкненому UART2.
+  // INT# (GPIO, активний LOW; рівень 0 тримається до GET_STATUS) і лічильник спадних фронтів з ISR. Рівень працює і при вимкненому UART2; лічильник фронтів — лише поки ISR стоїть (M4c3).
   virtual bool hasInt() const = 0;   // пін INT# підключено (інакше статус опитується без оглядки на рівень)
   virtual bool intLow() const = 0;
   virtual uint32_t intEdges() const = 0;
 
   // Порт UART2. portWake — на швидкості, збереженій у чіпі, БЕЗ нового узгодження; portPark — без скидання чіпа.
   virtual bool portWake() = 0;       // false — не вистачило heap/порту
-  virtual void portPark() = 0;       // Serial2.end(); ISR на INT# лишається
+  virtual void portPark() = 0;       // Serial2.end() (M4c3: ISR на INT# знімається; присутність — за рівнем INT#)
   virtual bool portOpen() const = 0;
   virtual uint32_t chipBaud() const = 0;  // швидкість, на якій зараз чіп (9600 після скиду)
   virtual bool chipHost() const = 0;      // чіп у host після останнього скиду: його можна паркувати
@@ -43,3 +43,4 @@ class IUsbChip {
 };
 
 #endif  // ENABLE_USB_CH376
+

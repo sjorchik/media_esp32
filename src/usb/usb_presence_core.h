@@ -27,6 +27,11 @@ class UsbPresenceCore {
   void tick(const UsbPresEnv& env);      // не більше одного короткого кроку
   UsbPres state() const { return st_; }
   UsbPres stateForOpen();                // Unknown, поки подія чекає/обробляється (стан міг застаріти)
+  // M4c3. Чи варто SRC,usb пробувати відкрити том. Absent — ні. Unsupported — лише поки вердикт не підтверджено повним відкриттям
+  // (фонова перевірка probe працює на 2 Мбод без самоперевірки хешу, тож хибне «unsupported» можливе); повне відкриття з
+  // самоперевіркою, якщо теж каже «непідтримувана ФС» (openFailed), кешує вердикт до наступної події вставлення/виймання.
+  bool mayOpen();
+  bool unsupportedConfirmed() const { return st_ == UsbPres::Unsupported && unsupFull_; }
   bool busy() const { return ph_ != Ph::Idle; }  // триває послідовність: порт відкрито нами
   bool needInit() const { return needInit_; }
 
@@ -68,6 +73,7 @@ class UsbPresenceCore {
   bool published_ = false;
   Ph ph_ = Ph::Idle;
   bool needInit_ = false, recheck_ = false, force_ = false, ownPort_ = false, gaveUp_ = false;
+  bool unsupFull_ = false;             // M4c3: Unsupported підтверджено повним відкриттям (скидається будь-яким новим станом)
   uint8_t retry_ = 0, initTries_ = 0, connTries_ = 0;
   uint32_t t_ = 0, t0_ = 0, next_ = 0, initAt_ = 0, pollAt_ = 0, reinitMs_ = kUsbPresReinitMs, startedAt_ = 0;
   const char* failWhat_ = "";
@@ -77,3 +83,4 @@ class UsbPresenceCore {
 };
 
 #endif  // ENABLE_USB_CH376
+

@@ -148,7 +148,6 @@ void UsbMedia::scanProfile(int what, uint32_t wallMs, uint32_t busyMs) {
   LOGI(TAG, "сектори: послідовних %u, тих самих %u, стрибків %u", (unsigned)p.cSeq, (unsigned)p.cSame, (unsigned)p.cJump);
   LOGI(TAG, "кеш %s: слотів %u, попадань %u, промахів %u, витіснень %u, наперед %u", p.cacheOn ? "є" : "немає", (unsigned)p.cSlots,
        (unsigned)p.cHits, (unsigned)p.cMiss, (unsigned)p.cEvict, (unsigned)p.cRa);
-  LOGI(TAG, "getName пропущено: %u файлів (суфікс 8.3 не MP3)", (unsigned)p.nameSkips);
 }
 
 // M4c1: кеш секторів і фільтр імен діють лише між scanBegin() і scanEnd(); у відтворенні їх немає.
@@ -156,15 +155,6 @@ void UsbMedia::scanBegin() { UsbVolume::get().scanBegin(); }
 
 void UsbMedia::scanEnd() { UsbVolume::get().scanEnd(); }
 
-void UsbMedia::ioLock() {
-  locked_ = UsbVolume::get().lockFor(kUsbLockWaitMs);
-}
-
-void UsbMedia::ioUnlock() {
-  if (!locked_) return;
-  locked_ = false;
-  UsbVolume::get().unlock();
-}
-
 #endif  // ENABLE_USB_CH376
+
 

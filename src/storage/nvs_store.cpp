@@ -3,6 +3,13 @@
 #include <Arduino.h>
 #include <Preferences.h>
 
+#include "config.h"
+#if ENABLE_USB_CH376
+#include "storage/nvs_gate.h"
+#define NVS_GATE() NvsGate::Scope gate_  /* M4c3: запис у флеш — під замком USB, якщо USB активний */
+#else
+#define NVS_GATE() ((void)0)           /* без USB розмір не змінюється */
+#endif
 #include "util/log.h"
 
 namespace {
@@ -36,6 +43,7 @@ bool NvsStore::getU8(const char* key, uint8_t& v) {
 }
 
 bool NvsStore::putU8(const char* key, uint8_t v) {
+  NVS_GATE();
   G g;
   return s_ok && s_p.putUChar(key, v) == sizeof(uint8_t);
 }
@@ -48,6 +56,7 @@ bool NvsStore::getU32(const char* key, uint32_t& v) {
 }
 
 bool NvsStore::putU32(const char* key, uint32_t v) {
+  NVS_GATE();
   G g;
   return s_ok && s_p.putUInt(key, v) == sizeof(uint32_t);
 }
@@ -59,6 +68,7 @@ bool NvsStore::getStr(const char* key, char* out, size_t cap) {
 }
 
 bool NvsStore::putStr(const char* key, const char* v) {
+  NVS_GATE();
   G g;
   return s_ok && s_p.putString(key, v) > 0;
 }
@@ -81,13 +91,16 @@ bool NvsStore::getBlob(const char* key, void* out, size_t cap, size_t& len) {
 }
 
 bool NvsStore::putBlob(const char* key, const void* v, size_t len) {
+  NVS_GATE();
   G g;
   return s_ok && v && len && s_p.putBytes(key, v, len) == len;
 }
 
 bool NvsStore::remove(const char* key) {
+  NVS_GATE();
   G g;
   if (!s_ok) return false;
   return !s_p.isKey(key) || s_p.remove(key);
 }
+
 

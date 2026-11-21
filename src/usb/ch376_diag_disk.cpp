@@ -23,9 +23,11 @@ namespace {
 constexpr const char* TAG = "usb";
 
 // Один шар секторів на весь драйвер. Звʼязок — той самий, що в ch376_uart (статичний обʼєкт).
+// M4c3: на heap при першому DBG,usb,d* (було 0,1 КБ статичної RAM); живе до перезавантаження.
 Ch376Disk& disk() {
-  static Ch376Disk d(ch376_uart::link());
-  return d;
+  static Ch376Disk* d = nullptr;
+  if (!d) d = new Ch376Disk(ch376_uart::link());
+  return *d;
 }
 
 bool toLong(const char* s, long& v, int base) {
@@ -473,3 +475,4 @@ bool handle(const proto::Msg& m) {
 }  // namespace Ch376DiagDisk
 
 #endif  // ENABLE_USB_CH376
+

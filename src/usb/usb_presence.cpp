@@ -68,6 +68,7 @@ void tick(uint32_t nowMs, bool btActive, uint32_t freeHeap) {
 
 UsbPres state() { return core().state(); }
 UsbPres stateForOpen() { return core().stateForOpen(); }
+bool mayOpen() { return core().mayOpen(); }
 bool takeChange(bool& flag) { return core().takeChange(flag); }
 void yield() { core().yield(); }
 void sessionOpened() { core().sessionOpened(); logChange(); }
@@ -93,3 +94,4 @@ void dbgPrint() {
 }  // namespace UsbPresence
 
 #endif  // ENABLE_USB_CH376
+
