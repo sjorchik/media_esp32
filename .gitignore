@@ -12,3 +12,5 @@ help.txt
 _dumps/
 
 *.log
+
+__pycache__/
