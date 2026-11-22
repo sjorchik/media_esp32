@@ -43,7 +43,7 @@ bool toInt(const char* s, long& v) {
 }
 
 void help() {
-  LOGI(TAG, "Команди контракту: HELLO,%d GET SRC,<bt|sd|usb|off> PLAY PAUSE TOGGLE STOP NEXT PREV FNEXT FPREV SHUF,<0|1> REP,<0|1|2>", kProtoVer);
+  LOGI(TAG, "Команди контракту: HELLO,%d GET SRC,<bt|sd|usb|off> PLAY PAUSE TOGGLE STOP NEXT PREV FNEXT FPREV SHUF,<0|1> REP,<0|1|2> BTPAIR BTFORGET", kProtoVer);
   LOGI(TAG, "Також: LVL,<bt|sd|usb>,<-40..0> (proto_ver=%d; показ: DBG,lvl)", kProtoVer);
   LOGI(TAG, "Формат: NAME,арг,… або $BODY*XX");
   LOGI(TAG, "DBG,help | DBG,heap | DBG,heap,phases | DBG,heap,caps[,мітка] | DBG,heap,reset | DBG,tasks | DBG,state");
@@ -53,7 +53,7 @@ void help() {
   LOGI(TAG, "DBG,media,ins | DBG,media,rem — імітація події картки через SdMedia::poll (rem = справжнє відмонтування, далі авто-mount)");
 #endif
   LOGI(TAG, "DBG,bt — стан BT, кодек, частота, лічильники PCM, метадані");
-  LOGI(TAG, "DBG,bt,pair — вікно видимості 120 с | DBG,bt,forget — забути телефон | DBG,bt,reset — скинути лічильники");
+  LOGI(TAG, "DBG,bt,pair — вікно видимості 120 с (як BTPAIR) | DBG,bt,forget — забути телефон (як BTFORGET) | DBG,bt,reset — скинути лічильники");
   LOGI(TAG, "DBG,sd — присутність, SPI, тип/FS/обсяг | DBG,scan — підсумок останнього скану");
   LOGI(TAG, "DBG,list[,N] — перші N рядків плейлиста (типово %d, 0 = усі) | DBG,sdread,<n> — прочитати трек №n (як у list), КБ/с", kDbgListDefault);
   LOGI(TAG, "DBG,play,<n> — відтворити трек №n (як у list; потрібен src=sd) | DBG,decode — статистика декодера, буфери, heap");
@@ -411,6 +411,7 @@ void DebugCmds::handle(const proto::Msg& m) {
     LOGW(TAG, "невідома DBG-команда '%s' (DBG,help)", c);
   }
 }
+
 
 
 

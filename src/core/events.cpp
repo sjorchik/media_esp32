@@ -35,6 +35,11 @@ void Events::bt(bool connected, const char* name) {
   emit(proto::ev::kBt, a, 2, Link::Pri::Hi);
 }
 
+void Events::btPairing() {
+  Arg a[] = {Arg::S("pairing"), Arg::T("")};
+  emit(proto::ev::kBt, a, 2, Link::Pri::Hi);
+}
+
 void Events::meta(const char* artist, const char* title, const char* album) {
   Arg a[] = {Arg::T(artist), Arg::T(title), Arg::T(album)};
   emit(proto::ev::kMeta, a, 3, Link::Pri::Lo);

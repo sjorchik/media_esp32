@@ -54,6 +54,8 @@ struct Inbox {
   uint8_t avrcSt = kAvrcUnknown;
   uint32_t posMs = 0, metaAtMs = 0, lastAttrMs = 0, durMs = 0, connAtMs = 0;
   uint16_t rateHz = 0;
+  uint8_t authN = 0;               // M7a: скільки auth_cmpl зі status==kBtAuthFailStatus прийшло від GAP (насичення 255)
+  uint8_t authBda[6] = {0};        // адреса останнього такого пристрою
   char title[kBtMetaMax + 1] = {0}, artist[kBtMetaMax + 1] = {0}, album[kBtMetaMax + 1] = {0};
 } s_in;
 
@@ -64,6 +66,8 @@ struct Snap {
   uint8_t avrcSt;
   uint32_t posMs, metaAtMs, durMs, connAtMs;
   uint16_t rateHz;
+  uint8_t authN;
+  uint8_t authBda[6];
   char title[kBtMetaMax + 1], artist[kBtMetaMax + 1], album[kBtMetaMax + 1];
 };
 
@@ -74,6 +78,7 @@ void takeInbox(Snap& s) {
   s.avrc = s_in.avrc; s.avrcSt = s_in.avrcSt; s_in.avrc = false;
   s.pos = s_in.pos; s.posMs = s_in.posMs; s_in.pos = false;
   s.rate = s_in.rate; s.rateHz = s_in.rateHz; s_in.rate = false;
+  s.authN = s_in.authN; memcpy(s.authBda, s_in.authBda, sizeof s.authBda); s_in.authN = 0;
   s.meta = s_in.meta; s.metaAtMs = s_in.metaAtMs; s.durMs = s_in.durMs;
   if (s_in.meta) {
     memcpy(s.title, s_in.title, sizeof s.title);
@@ -103,6 +108,18 @@ class A2dpSink : public BluetoothA2DPSink {
       portEXIT_CRITICAL(&s_mux);
     }
     BluetoothA2DPSink::handle_connection_state(event, p);
+  }
+  // M7a: ловимо «authentication failed, status:9» без власного esp_bt_gap_register_callback (він замінив би колбек бібліотеки).
+  // Бібліотека реєструє ccall_app_gap_callback, який викликає цей віртуальний метод; після нашої фіксації — штатна логіка бібліотеки.
+  // Контекст BT-задачі: лише spinlock і memcpy, без логів і блокувань; рішення приймає app у service().
+  void app_gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) override {
+    if (event == ESP_BT_GAP_AUTH_CMPL_EVT && param && (int)param->auth_cmpl.stat == kBtAuthFailStatus) {
+      portENTER_CRITICAL(&s_mux);
+      if (s_in.authN < 255) s_in.authN++;
+      memcpy(s_in.authBda, param->auth_cmpl.bda, sizeof s_in.authBda);
+      portEXIT_CRITICAL(&s_mux);
+    }
+    BluetoothA2DPSink::app_gap_callback(event, param);
   }
   // Бібліотека викликає це після розриву/старту (з discoverable за замовчуванням): тут керуємо політикою.
   void set_scan_mode_connectable(bool c) override {
@@ -273,11 +290,17 @@ bool BtSource::begin() {
   } else {
     LOGI(TAG, "збереженого пристрою немає");
   }
+  uint8_t kf = 0;  // M7a: BTFORGET при src≠bt лишив ключі нестертими (пережив перезавантаження)
+  if (NvsStore::getU8(kNvsKeyBtForget, kf) && kf) {
+    keysPending_ = true;
+    LOGI(TAG, "прапорець %s=1: ключі звʼязку буде стерто при SRC,bt", kNvsKeyBtForget);
+  }
   return true;
 }
 
 void BtSource::startStack() {
   if (started_) return;
+  core_.reset();                                  // старт BT: вікно закрите, лічильник status:9 = 0
   s_blockScan = true;                             // політика «BT вимкнений» діє вже з підйому стеку
   s_scanMode = 0;
   s_a2dp = new A2dpSink();
@@ -322,6 +345,8 @@ Res BtSource::activate() {
     st_ = PlayState::Idle;
     return Res::Ok;
   }
+  core_.reset();                                    // M7a: старт BT (SRC,bt) — лічильник автозабування і вікно пари скинуто
+  eraseKeysIfPending();                             // M7a: ключі стерти ДО applyScanMode (модуль ще non-connectable: s_blockScan)
   if (!conn_) suppress_ = false;                    // розрив не в польоті; інакше suppress_ зніме подія DISCONNECTED
   manualDisc_ = false;                              // «ручний розрив» діє лише в межах одного сеансу src=bt
   giveUp_ = false;
@@ -342,6 +367,10 @@ Res BtSource::activate() {
 void BtSource::deactivate() {
   active_ = false;
   optPause_ = false;
+  if (core_.closeOnExit()) {                        // M7a: вікно пари закрито виходом із src=bt без підключення
+    Events::bt(false, "");
+    LOGI(TAG, "вікно pair закрито (вихід із src=bt)");
+  }
   s_ring.setAccepting(false);                       // вхідний A2DP-звук відкидається
   quiesceRing();
   uint32_t now = millis();
@@ -472,7 +501,38 @@ void BtSource::saveName() {
   NvsStore::putStr(kKeyName, name_);
 }
 
+// Стирання ключів звʼязку в стеку. Без цього телефон після «забути» і модуль зі старим link key дають «authentication failed».
+int BtSource::eraseBonds() {
+  int cnt = 0;
+  int nb = esp_bt_gap_get_bond_device_num();
+  if (nb > 0) {
+    esp_bd_addr_t bonds[8];                         // 48 Б у стеку app; модуль парується з одним телефоном
+    cnt = nb > 8 ? 8 : nb;
+    if (esp_bt_gap_get_bond_device_list(&cnt, bonds) == ESP_OK) {
+      for (int i = 0; i < cnt; i++) esp_bt_gap_remove_bond_device(bonds[i]);
+    } else {
+      cnt = 0;
+    }
+    LOGI(TAG, "видалено bond-записів: %d", cnt);
+  }
+  return cnt;
+}
+
+// M7a: ключі, які не вдалось стерти при src≠bt (стек вимкнено), стираються тут — перед тим, як модуль стане connectable.
+// Прапорець NVS bt_forget (u8) пишеться лише через NvsStore → NvsGate; скидається після стирання.
+void BtSource::eraseKeysIfPending() {
+  if (!keysPending_) return;
+  eraseBonds();
+  if (NvsStore::putU8(kNvsKeyBtForget, 0)) {
+    keysPending_ = false;
+    LOGI(TAG, "відкладене стирання ключів виконано, прапорець %s скинуто", kNvsKeyBtForget);
+  } else {
+    LOGW(TAG, "прапорець %s не скинуто (помилка NVS): повторимо при наступному SRC,bt", kNvsKeyBtForget);
+  }
+}
+
 void BtSource::doForget(uint32_t now) {
+  const bool hadConn = conn_;
   havePeer_ = false;
   memset(peer_, 0, sizeof peer_);
   savedName_[0] = 0;
@@ -480,20 +540,50 @@ void BtSource::doForget(uint32_t now) {
   NvsStore::putStr(kKeyName, "");
   giveUp_ = false;
   tries_ = 0;
+  core_.onForgotten();                              // лічильник автозабування = 0 (вікно пари не чіпаємо)
   if (conn_) sendDisconnect(now);
-  // Без цього телефон після «забути» і модуль зі старим link key дають «authentication failed».
-  int nb = esp_bt_gap_get_bond_device_num();
-  if (nb > 0) {
-    esp_bd_addr_t bonds[8];                         // 48 Б у стеку app; модуль парується з одним телефоном
-    int cnt = nb > 8 ? 8 : nb;
-    if (esp_bt_gap_get_bond_device_list(&cnt, bonds) == ESP_OK) {
-      for (int i = 0; i < cnt; i++) esp_bt_gap_remove_bond_device(bonds[i]);
-    }
-    LOGI(TAG, "видалено bond-записів: %d", cnt);
+  if (started_ && active_) {
+    eraseBonds();
+  } else if (!keysPending_) {                       // стек вимкнено (src≠bt): запис очищено зараз, ключі — перед наступним connectable
+    keysPending_ = true;
+    if (!NvsStore::putU8(kNvsKeyBtForget, 1)) LOGW(TAG, "прапорець %s не записано: відкладення діє лише до перезавантаження", kNvsKeyBtForget);
+    LOGI(TAG, "стек BT вимкнено: ключі буде стерто при наступному SRC,bt (прапорець %s)", kNvsKeyBtForget);
   }
   applyScanMode(now, true);
+  if (hadConn) {
+    clearNameOnDisc_ = true;                        // BT,disconnected,<імʼя> прийде з onDisconnected() (рівно один раз)
+  } else {
+    name_[0] = 0;
+    DeviceState::setBt(false, "");
+    Events::bt(false, "");                          // BT,disconnected, — результат BTFORGET, коли розривати нічого
+  }
   LOGI(TAG, "збережений пристрій забуто");
 }
+
+// Спільний код BTPAIR і DBG,bt,pair. Ok — вікно відкрито або перезапущено.
+Res BtSource::tryPair(uint32_t now) {
+  if (!started_ || !active_) {
+    LOGW(TAG, "pair лише при src=bt (BT вимкнений)");
+    return Res::BadState;
+  }
+  if (conn_) {
+    LOGW(TAG, "уже підключено до '%s'; спершу забути (BTFORGET / DBG,bt,forget)", name_);
+    return Res::BadState;
+  }
+  openPairWindow(now);
+  return Res::Ok;
+}
+
+void BtSource::openPairWindow(uint32_t now) {
+  const BtPairCore::Open o = core_.openWindow(now);
+  applyScanMode(now, true);
+  if (o == BtPairCore::Open::Opened) Events::btPairing();  // один раз при відкритті; повторний запит лише перезапускає таймер
+  LOGI(TAG, "вікно pair %s на %u с", o == BtPairCore::Open::Opened ? "відкрито" : "перезапущено", (unsigned)(kPairWindowMs / 1000));
+}
+
+Res BtSource::pair() { return tryPair(millis()); }
+
+void BtSource::forget() { doForget(millis()); }
 
 // Політика видимості: поза src=bt — non-connectable/non-discoverable (s_blockScan блокує і бібліотеку);
 // при src=bt — connectable; discoverable лише якщо джерело активне, телефон не підключений і немає
@@ -503,7 +593,7 @@ void BtSource::applyScanMode(uint32_t, bool force) {
   bool off = !active_;
   s_blockScan = off;
   if (conn_ && !off) return;                        // при звʼязку режим сканування лишає бібліотека
-  bool disc = !off && (pairing_ || !havePeer_ || giveUp_);
+  bool disc = !off && (core_.windowOpen() || !havePeer_ || giveUp_);
   uint8_t want = off ? 0 : (disc ? 2 : 1);
   if (!force && scanApplied_ && want == s_scanMode) return;
   s_wantDisc = disc;
@@ -524,7 +614,7 @@ void BtSource::onConnected(uint32_t now) {
   audioStarted_ = false;
   optPause_ = false;
   inactivePauses_ = 0;
-  pairing_ = false;
+  core_.onConnected();                              // M7a: вікно пари закрито підключенням (без події), лічильник status:9 = 0
 
   esp_bd_addr_t* p = s_a2dp->get_current_peer_address();
   if (p) {
@@ -554,8 +644,12 @@ void BtSource::onConnected(uint32_t now) {
 }
 
 void BtSource::onDisconnected(uint32_t now, uint32_t evAt) {
+  const bool wasConnecting = connecting_;
   connecting_ = false;
-  if (!conn_) return;                               // невдала спроба — лише скинули прапорець
+  if (!conn_) {                                     // невдала спроба — лише скинули прапорець
+    if (wasConnecting) core_.attemptEnded(now);     // M7a: запізніла подія GAP (status:9) усе ще належить цій спробі
+    return;
+  }
   conn_ = false;
   audioStarted_ = false;
   avrc_ = kAvrcUnknown;
@@ -563,6 +657,11 @@ void BtSource::onDisconnected(uint32_t now, uint32_t evAt) {
   nameWatch_ = false;
   DeviceState::setBt(false, name_);
   Events::bt(false, name_);                         // BT,disconnected — один раз на розрив
+  if (clearNameOnDisc_) {                           // M7a: після BTFORGET імʼя забутого пристрою не лишаємо в стані
+    clearNameOnDisc_ = false;
+    name_[0] = 0;
+    DeviceState::setBt(false, "");
+  }
   clearMeta();
   tries_ = 0;
   giveUp_ = false;
@@ -622,17 +721,8 @@ void BtSource::service(uint32_t now) {
   if (forgetReq_) { forgetReq_ = false; doForget(now); }
   if (pairReq_) {
     pairReq_ = false;
-    if (!active_) {
-      LOGW(TAG, "pair лише при src=bt (BT вимкнений)");
-    } else if (conn_) {
-      LOGW(TAG, "уже підключено до '%s'; спершу DBG,bt,forget", name_);
-    } else {
-      pairing_ = true;
-      pairUntil_ = now + kPairWindowMs;
-      applyScanMode(now, true);
-    }
+    tryPair(now);                                   // те саме, що й BTPAIR (причину відмови логує tryPair)
   }
-  if (pairing_ && due(now, pairUntil_)) { pairing_ = false; applyScanMode(now, true); LOGI(TAG, "вікно pair закрито"); }
   if (scanReassertAt_ && due(now, scanReassertAt_)) { scanReassertAt_ = 0; applyScanMode(now, true); }
 
   // ---- події бібліотеки ----
@@ -645,6 +735,25 @@ void BtSource::service(uint32_t now) {
     else if (sn.connSt == ESP_A2D_CONNECTION_STATE_DISCONNECTED) onDisconnected(now, sn.connAtMs);
   }
   if (discWait_) resolveDisc(now);
+  // M7a: вікно пари закрилось за таймером без підключення (після обробки подій: підключення в цьому ж циклі має пріоритет).
+  if (core_.tick(now)) {
+    applyScanMode(now, true);
+    Events::bt(false, "");
+    LOGI(TAG, "вікно pair закрито (таймер)");
+  }
+  // M7a: автозабування. Подія status:9 рахується лише під час спроби реконекту модуля до збереженого пристрою (див. BtPairCore).
+  if (sn.authN) {
+    const bool peerMatch = havePeer_ && memcmp(sn.authBda, peer_, sizeof peer_) == 0;
+    bool forgetNow = false;
+    for (uint8_t i = 0; i < sn.authN && !forgetNow; i++) forgetNow = core_.onAuthFail(now, peerMatch);
+    LOGI(TAG, "authentication failed (status:%d) ×%u: збіг_адреси=%d поспіль=%u/%u", kBtAuthFailStatus, (unsigned)sn.authN, peerMatch,
+         (unsigned)core_.authFails(), (unsigned)kBtAuthFailForget);
+    if (forgetNow) {
+      LOGW(TAG, "автозабування: %u поспіль authentication failed", (unsigned)kBtAuthFailForget);
+      doForget(now);                                // як BTFORGET → BT,disconnected,
+      if (active_) openPairWindow(now);             // src=bt → BT,pairing,
+    }
+  }
   if (sn.avrc) {
     avrc_ = sn.avrcSt;
     LOGI(TAG, "подія AVRCP-статусу: %s", avrcName(sn.avrcSt));
@@ -755,7 +864,10 @@ void BtSource::service(uint32_t now) {
   }
 
   // ---- автореконект до останнього пристрою ----
-  if (connecting_ && due(now, connectAt_ + kBtConnectTimeoutMs)) connecting_ = false;
+  if (connecting_ && due(now, connectAt_ + kBtConnectTimeoutMs)) {
+    connecting_ = false;
+    core_.attemptEnded(now);                           // M7a: таймаут — лічильник status:9 не чіпаємо
+  }
   bool mayTry = active_;                               // реконект лише при src=bt
   if (!conn_ && !connecting_ && havePeer_ && !giveUp_ && !suppress_ && !manualDisc_ && !discWait_ && mayTry &&
       due(now, nextTryAt_)) {
@@ -770,6 +882,7 @@ void BtSource::service(uint32_t now) {
       nextTryAt_ = now + kBtReconnectIntervalMs;
       bool ok = s_a2dp->connect_to(peer_);
       connecting_ = ok;
+      if (ok) core_.attemptStarted(now);               // M7a: події status:9 з цього моменту — реконект модуля
       LOGI(TAG, "реконект, спроба %u/%u: %s", (unsigned)tries_, (unsigned)kBtReconnectMaxTries, ok ? "запит надіслано" : "помилка");
       if (!ok && active_) Events::err(proto::errc::kBtFail, "connect");
     }
@@ -818,7 +931,7 @@ void BtSource::dump() const {
   LOGI(TAG, "started=%d active=%d conn=%d connecting=%d state=%s opt_pause=%d dev='%s' saved=%s", started_, active_,
        conn_, connecting_, stateName(st_), optPause_, name_, havePeer_ ? hex : "—");
   LOGI(TAG, "кодек=SBC частота=%u Гц avrcp=%s a2dp_audio=%d scan=%s pair=%d", (unsigned)rate_, avrcName(avrc_),
-       audioStarted_, scanDisc_ ? "discoverable" : "прихований", pairing_);
+       audioStarted_, scanDisc_ ? "discoverable" : "прихований", core_.windowOpen());
   LOGI(TAG, "PCM вх=%u Б/с вих=%u Б/с (очік. %u) всього вх=%u вих=%u відкинуто(неактивне)=%u скинуто=%u",
        (unsigned)inRate_, (unsigned)outRate_, (unsigned)rate_ * 4u, (unsigned)s_ring.inBytes,
        (unsigned)s_ring.outBytes, (unsigned)s_ring.dropInactive, (unsigned)s_ring.flushed);
@@ -827,6 +940,8 @@ void BtSource::dump() const {
        (unsigned)s_ring.maxWriteUs, (unsigned)s_ring.available(), (unsigned)s_ring.capacity());
   LOGI(TAG, "реконект спроб=%u/%u giveup=%d suppress=%d", (unsigned)tries_, (unsigned)kBtReconnectMaxTries, giveUp_,
        suppress_);
+  LOGI(TAG, "автозабування: status:%d поспіль=%u/%u; ключі_відкладено=%d (NVS %s)", kBtAuthFailStatus, (unsigned)core_.authFails(),
+       (unsigned)kBtAuthFailForget, keysPending_, kNvsKeyBtForget);
   static const char* const kScanNames[] = {"non-connectable/non-discoverable", "connectable, прихований",
                                            "connectable, discoverable", "невідомо"};
   uint8_t sm = s_scanMode > 3 ? 3 : s_scanMode;

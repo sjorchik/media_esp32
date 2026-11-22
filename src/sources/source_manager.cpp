@@ -6,6 +6,7 @@
 #include "usb/usb_presence.h"
 #endif
 
+#include "core/app.h"  // g_bt: BTPAIR/BTFORGET (M7a)
 #include "core/device_state.h"
 #include "core/events.h"
 #include "storage/boot_guard_store.h"
@@ -197,6 +198,14 @@ void SourceManager::handle(const Cmd& c) {
       persist();
       publish(false);
       return;
+    case CmdId::BtPair: {  // M7a: лише при src=bt; результат — подія BT,pairing,, підтверджень немає
+      Res r = cur_ == SrcId::BT ? g_bt.pair() : Res::BadState;
+      if (r != Res::Ok) emitErr(r, proto::cmdName(c.id));  // ERR,bad_state,BTPAIR (src≠bt або вже підключено)
+      return;
+    }
+    case CmdId::BtForget:  // M7a: у будь-якому стані; результат — подія BT,disconnected,
+      g_bt.forget();
+      return;
     default:
       break;
   }
@@ -233,6 +242,7 @@ void SourceManager::loop(uint32_t nowMs) {
 #endif
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
 }
+
 
 
 

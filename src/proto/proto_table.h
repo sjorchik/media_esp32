@@ -2,13 +2,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Таблиця команд і подій контракту proto_ver=3. Змінювати лише разом із контрактом.
+// Таблиця команд і подій контракту proto_ver=4. Змінювати лише разом із контрактом.
 namespace proto {
 
 enum class CmdId : uint8_t {
   Hello, Get, Src, Play, Pause, Toggle, Stop, Next, Prev, FNext, FPrev,
   Shuf, Rep, Hb, List, PlayFile,
   Lvl,       // M6b: виконується в роутері одразу (лише RAM), у чергу до app не потрапляє
+  BtPair,    // M7a: вікно видимості (лише src=bt); іде в чергу до app
+  BtForget,  // M7a: забути телефон і ключі звʼязку (будь-який стан); іде в чергу до app
   DbgMedia   // ВНУТРІШНЯ (не з контракту, немає в kCmds): імітація hot-plug з DBG
 };
 
@@ -30,6 +32,8 @@ inline constexpr CmdDef kCmds[] = {
   {"REP",      1, 1, CmdId::Rep},
   {"HB",       1, 1, CmdId::Hb},
   {"LVL",      2, 2, CmdId::Lvl},       // M6b: <bt|sd|usb>,<дБ -40..0>
+  {"BTPAIR",   0, 0, CmdId::BtPair},    // M7a: без аргументів; зайві → ERR,bad_arg,BTPAIR
+  {"BTFORGET", 0, 0, CmdId::BtForget},  // M7a: без аргументів; зайві → ERR,bad_arg,BTFORGET
   {"LIST",     0, 8, CmdId::List},      // зарезервовано → ERR,not_implemented
   {"PLAYFILE", 0, 8, CmdId::PlayFile},  // зарезервовано → ERR,not_implemented
 };
@@ -66,3 +70,4 @@ inline constexpr const char* kBtFail        = "bt_fail";
 }  // namespace errc
 
 }  // namespace proto
+

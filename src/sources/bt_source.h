@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "sources/bt_pair_core.h"
 #include "sources/isource.h"
 
 // BT-джерело: A2DP sink (SBC) + AVRCP CT. Бібліотека pschatzmann/ESP32-A2DP без власного I2S:
@@ -37,6 +38,12 @@ class BtSource : public ISource {
   void dump() const;
   void requestPair() { pairReq_ = true; }
   void requestForget() { forgetReq_ = true; }
+
+  // ---- команди контракту v4 (M7a): лише з задачі app ----
+  // BTPAIR: той самий код, що й DBG,bt,pair. BadState — стек не запущений, src≠bt або вже підключено до телефона.
+  Res pair();
+  // BTFORGET: той самий код, що й DBG,bt,forget; діє в будь-якому стані. Результат — подія BT,disconnected,.
+  void forget();
   void resetStats() { resetReq_ = true; }
 
  private:
@@ -53,13 +60,19 @@ class BtSource : public ISource {
   void savePeer();
   void saveName();
   void doForget(uint32_t now);
+  Res tryPair(uint32_t now);             // перевірки + openPairWindow (спільне для BTPAIR і DBG,bt,pair)
+  void openPairWindow(uint32_t now);     // відкрити/перезапустити вікно; BT,pairing, лише при відкритті
+  int eraseBonds();                      // стерти ключі звʼязку в стеку (повертає кількість)
+  void eraseKeysIfPending();             // M7a: відкладене стирання ключів (прапорець NVS bt_forget) перед connectable
   void clearMeta();
 
   bool started_ = false, active_ = false, conn_ = false, connecting_ = false;
   bool havePeer_ = false, giveUp_ = false, suppress_ = false;
   bool nameReported_ = false, nameWatch_ = false;
   bool metaPending_ = false, metaChanged_ = false, metaForce_ = false, timeOnce_ = false;
-  bool pairing_ = false, scanDisc_ = false, scanApplied_ = false;
+  bool scanDisc_ = false, scanApplied_ = false;
+  bool keysPending_ = false;               // M7a: ключі звʼязку ще не стерто (BTFORGET при src≠bt); дзеркало NVS bt_forget
+  bool clearNameOnDisc_ = false;           // M7a: після забування при живому зʼєднанні очистити імʼя, коли прийде розрив
   bool manualDisc_ = false;                // нормальний розрив з боку телефона: без модульного реконекту
   bool discWait_ = false;                  // очікуємо disc_rsn для щойно зафіксованого розриву
   bool audioStarted_ = false;
@@ -75,14 +88,18 @@ class BtSource : public ISource {
   uint16_t rate_ = 0;
 
   uint32_t nextTryAt_ = 0, connectAt_ = 0, nameDeadline_ = 0, nameWatchEnd_ = 0;
-  uint32_t pairUntil_ = 0, scanReassertAt_ = 0, discEvtAt_ = 0, discDeadline_ = 0, discRetryAt_ = 0, heapAt_ = 0;
+  uint32_t scanReassertAt_ = 0, discEvtAt_ = 0, discDeadline_ = 0, discRetryAt_ = 0, heapAt_ = 0;
   uint32_t lastInactivePauseAt_ = 0, metaAt_ = 0, lastTimeAt_ = 0, optUntil_ = 0;
   uint32_t posBase_ = 0, posAt_ = 0, durS_ = 0, pendDurMs_ = 0;
   uint32_t statAt_ = 0, lastIn_ = 0, lastOut_ = 0, inRate_ = 0, outRate_ = 0;
 
   const char* heapTag_ = "";
 
+  // M7a: вікно пари + лічильник автозабування (чиста логіка, тестується в native)
+  BtPairCore core_{BtPairCore::Cfg{kPairWindowMs, kBtAuthFailForget, kBtConnectTimeoutMs, kBtAuthFailGraceMs}};
+
   char name_[33] = {0}, savedName_[33] = {0};
   char title_[kBtMetaMax + 1] = {0}, artist_[kBtMetaMax + 1] = {0}, album_[kBtMetaMax + 1] = {0};
   char pT_[kBtMetaMax + 1] = {0}, pA_[kBtMetaMax + 1] = {0}, pAl_[kBtMetaMax + 1] = {0};
 };
+

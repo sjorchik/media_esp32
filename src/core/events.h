@@ -10,6 +10,7 @@ void ready();
 void state(SrcId src, PlayState st, bool shuf, uint8_t rep);
 void media(bool sd, bool usb);
 void bt(bool connected, const char* name);
+void btPairing();   // M7a: BT,pairing, (третє поле порожнє) — вікно пари відкрито
 void meta(const char* artist, const char* title, const char* album);
 void track(uint16_t n, uint16_t total);
 void folder(const char* name, uint16_t count);

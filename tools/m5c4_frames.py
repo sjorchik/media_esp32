@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""M5c4/M5c4b/M6b/M6c: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=3) на залізі.
+"""M5c4/M5c4b/M6b/M6c/M7a: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=4) на залізі.
 
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля:
   адаптер TX -> GPIO32 (RX модуля), адаптер RX <- GPIO33 (TX модуля), спільна земля.
@@ -11,6 +11,9 @@ S3 має бути ВІДКЛЮЧЕНИЙ від GPIO32/33 (див. hwcheck_M5c4
 Код виходу 0 — немає FAIL; 1 — є FAIL; 2 — не вдалось відкрити порт / не зайшла передумова.
 Сценарії eq_lvl / eq_lvl_bad (M6b, M6c) працюють лише з LVL і лишають LVL 0 дБ; кадри EQ (видалено у v3) дають ERR,unknown_cmd,EQ.
 Застосовані значення LVL видно лише в UART0 (DBG,lvl).
+M7a (v4): HELLO,1/2/3 — чужі версії (лише READY,<fw>,4). Сценарії bt_pair_state, bt_forget, bt_pair перевіряють BTPAIR/BTFORGET
+і події BT,pairing, / BT,disconnected, БЕЗ телефона (телефон поблизу, що вже підключений або парується, їх зіпсує: вимкніть BT на телефоні).
+Вони стирають збережений телефон модуля (BTFORGET) і лишають модуль у SRC,off.
 Ручні сценарії (src_sd_nomedia, src_sd_nomedia_repeat) потребують вийнятої картки SD, інакше SKIP.
 Звичайні сценарії (крім SKIP) залишають модуль у SRC,off із початковими shuf/rep.
 """
@@ -25,7 +28,7 @@ except ImportError:  # пояснення замість traceback
     serial = None
 
 MAX_FRAME = 255
-PROTO_VER = 3  # M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
+PROTO_VER = 4  # M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
 
 
 # ---------------------------------------------------------------- кадри
@@ -333,7 +336,8 @@ def sc_unknown_cmd(ctx):
 def sc_bad_arg(ctx):
     cases = [("SRC,xyz", "SRC"), ("SRC", "SRC"), ("SRC,sd,x", "SRC"), ("SHUF,2", "SHUF"), ("SHUF", "SHUF"),
              ("SHUF,-1", "SHUF"), ("SHUF,+1", "SHUF"), ("SHUF, 1", "SHUF"), ("SHUF,abc", "SHUF"), ("REP,3", "REP"),
-             ("REP", "REP"), ("REP,x", "REP"), ("PLAY,1", "PLAY"), ("GET,1", "GET"), ("NEXT,1", "NEXT"), ("HELLO", "HELLO")]
+             ("REP", "REP"), ("REP,x", "REP"), ("PLAY,1", "PLAY"), ("GET,1", "GET"), ("NEXT,1", "NEXT"), ("HELLO", "HELLO"),
+             ("BTPAIR,1", "BTPAIR"), ("BTPAIR,", "BTPAIR"), ("BTFORGET,x", "BTFORGET"), ("BTFORGET,1,2", "BTFORGET")]  # M7a
     for body, nm in cases:
         ok, d = expect(cmd(ctx, body), [("ERR", ["bad_arg", nm])])
         if not ok:
@@ -372,9 +376,9 @@ def sc_hello(ctx):
 
 
 def sc_hello_wrong_ver(ctx):
-    """HELLO,1 і HELLO,2 (чужа proto_ver; v2 застаріла після M6c) → лише READY,<fw>,3: без STATE/MEDIA/BT і без ERR (Q2); HELLO,abc / HELLO, → bad_arg."""
+    """HELLO,1, HELLO,2 і HELLO,3 (чужа proto_ver; v3 застаріла після M7a) → лише READY,<fw>,4: без STATE/MEDIA/BT і без ERR (Q2); HELLO,abc / HELLO, → bad_arg."""
     fw = None
-    for ver in (1, 2):
+    for ver in (1, 2, 3):
         fr = cmd(ctx, "HELLO,%d" % ver)
         ok, d = expect(fr, [("READY", [None, str(PROTO_VER)])])
         if not ok:
@@ -386,7 +390,7 @@ def sc_hello_wrong_ver(ctx):
         ok2, d2 = expect(cmd(ctx, body), [("ERR", ["bad_arg", "HELLO"])])
         if not ok2:
             return FAIL, "%s: %s" % (body, d2)
-    return PASS, "HELLO,1 і HELLO,2 → лише READY(fw=%s,proto=%d); HELLO,abc і HELLO, → ERR,bad_arg,HELLO" % (fw, PROTO_VER)
+    return PASS, "HELLO,1, HELLO,2 і HELLO,3 → лише READY(fw=%s,proto=%d); HELLO,abc і HELLO, → ERR,bad_arg,HELLO" % (fw, PROTO_VER)
 
 
 def sc_get(ctx):
@@ -580,6 +584,94 @@ def sc_eq_lvl_bad(ctx):
         reset_audio(ctx)
 
 
+# ---------------------------------------------------------------- M7a: BTPAIR / BTFORGET (без телефона)
+def cmd_only(ctx, body, names, wait=1.2):
+    """Шле команду, чекає wait с і повертає кадри після неї лише з іменами names (шум TIME/META/TRACK тощо відкидається)."""
+    mark = ctx.rx.count()
+    send(ctx, body)
+    time.sleep(wait)
+    return [f for f in non_hb(ctx.rx.since(mark)) if f.name in names]
+
+
+def sc_bt_pair_state(ctx):
+    """BTPAIR при src=off і при src=sd → ERR,bad_state,BTPAIR (без подій BT)."""
+    ok, d = expect(cmd(ctx, "BTPAIR"), [("ERR", ["bad_state", "BTPAIR"])])
+    if not ok:
+        return FAIL, "BTPAIR при src=off: " + d
+    try:
+        send(ctx, "SRC,sd")
+        time.sleep(2.5)  # з карткою — скан/відтворення (TIME/TRACK відкидаємо), без картки — STATE,sd,idle + ERR,no_media
+        fr = cmd_only(ctx, "BTPAIR", ("ERR", "BT"))
+        ok, d = expect(fr, [("ERR", ["bad_state", "BTPAIR"])])
+        if not ok:
+            return FAIL, "BTPAIR при src=sd: " + d
+    finally:
+        send(ctx, "SRC,off")
+        settle(ctx, 1.5)
+    return PASS, "BTPAIR при src=off і src=sd → ERR,bad_state,BTPAIR, подій BT немає"
+
+
+def sc_bt_forget(ctx):
+    """BTFORGET в будь-якому стані → одна BT,disconnected, (без телефона). При src=off ключі стираються відкладено — при наступному SRC,bt."""
+    try:
+        for label in ("src=off", "src=off (повторно)"):
+            fr = cmd(ctx, "BTFORGET")
+            ok, d = expect(fr, [("BT", ["disconnected", ""])])
+            if not ok:
+                return FAIL, "BTFORGET при %s: %s" % (label, d)
+        send(ctx, "SRC,bt")  # відкладене стирання ключів виконується тут (деталі — UART0, hwcheck_M7a.md)
+        settle(ctx, 2.0)
+        fr = cmd(ctx, "BTFORGET")
+        ok, d = expect(fr, [("BT", ["disconnected", ""])])
+        if not ok:
+            return FAIL, "BTFORGET при src=bt: " + d
+        mark = ctx.rx.count()
+        send(ctx, "SRC,off")
+        time.sleep(1.5)
+        fr = non_hb(ctx.rx.since(mark))
+        ok, d = expect(fr, [("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]])])
+        if not ok:
+            return FAIL, "вихід із src=bt після BTFORGET (вікна пари не було → без BT,disconnected,): " + d
+        return PASS, "BTFORGET при src=off (двічі) і при src=bt → BT,disconnected, один раз кожного разу; вихід із bt без зайвих подій"
+    finally:
+        send(ctx, "SRC,off")
+        settle(ctx, 1.0)
+
+
+def sc_bt_pair(ctx):
+    """SRC,bt → BTPAIR → BT,pairing,; повторний BTPAIR без події; BTFORGET у вікні → BT,disconnected,; SRC,off закриває вікно → BT,disconnected, + STATE."""
+    try:
+        ok, d = expect(cmd(ctx, "BTFORGET"), [("BT", ["disconnected", ""])])  # чистий старт без збереженого телефона
+        if not ok:
+            return FAIL, "підготовка (BTFORGET при src=off): " + d
+        fr = cmd(ctx, "SRC,bt", first_wait=3.0, quiet=1.0)
+        if any(f.name == "BT" for f in fr) or not any(f.name == "STATE" and f.args[:2] == ["bt", "idle"] for f in fr):
+            return FAIL, "SRC,bt: очікувався STATE,bt,idle без подій BT (телефон поблизу вимкнено?): " + fmt(fr)
+        fr = cmd(ctx, "BTPAIR")
+        ok, d = expect(fr, [("BT", ["pairing", ""])])
+        if not ok:
+            return FAIL, "BTPAIR при src=bt: " + d
+        mark = ctx.rx.count()
+        send(ctx, "BTPAIR")
+        fr = silence(ctx, mark, 1.0)
+        if fr:
+            return FAIL, "повторний BTPAIR у вікні дав кадри (лише перезапуск таймера): " + fmt(fr)
+        ok, d = expect(cmd(ctx, "BTFORGET"), [("BT", ["disconnected", ""])])
+        if not ok:
+            return FAIL, "BTFORGET у вікні пари: " + d
+        mark = ctx.rx.count()
+        send(ctx, "SRC,off")
+        time.sleep(1.5)
+        fr = non_hb(ctx.rx.since(mark))
+        ok, d = expect(fr, [("BT", ["disconnected", ""]), ("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]])])
+        if not ok:
+            return FAIL, "вихід із src=bt при відкритому вікні (BT,disconnected, потім STATE): " + d
+        return PASS, "BTPAIR → BT,pairing, (один раз); повтор — тиша; BTFORGET → BT,disconnected,; SRC,off закрив вікно → BT,disconnected, + STATE"
+    finally:
+        send(ctx, "SRC,off")
+        settle(ctx, 1.0)
+
+
 def sc_meta_escape(ctx):
     exp = ctx.args.expect_title
     if not exp:
@@ -669,13 +761,16 @@ SCENARIOS = [
     ("shuf_rep", sc_shuf_rep),
     ("eq_lvl", sc_eq_lvl),
     ("eq_lvl_bad", sc_eq_lvl_bad),
+    ("bt_pair_state", sc_bt_pair_state),
+    ("bt_forget", sc_bt_forget),
+    ("bt_pair", sc_bt_pair),
     ("meta_escape", sc_meta_escape),
     ("final", sc_final),
 ]
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="M5c4/M6c: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=3")
+    ap = argparse.ArgumentParser(description="M5c4/M7a: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=4")
     ap.add_argument("port", nargs="?", help="COM-порт USB-UART адаптера, напр. COM7")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--only", help="імена сценаріїв через кому (precond додається автоматично)")
@@ -741,4 +836,5 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
 

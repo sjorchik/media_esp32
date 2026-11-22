@@ -20,7 +20,7 @@
 // ============================================================
 
 #define FW_VERSION "0.3.0"
-inline constexpr int kProtoVer = 3;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ)
+inline constexpr int kProtoVer = 4;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,)
 
 // ---- Прапорці збірки ----
 #ifndef AUTO_RESUME_SOURCE
@@ -309,7 +309,14 @@ inline constexpr uint32_t kBtMetaDebounceMs = 200;
 inline constexpr size_t   kBtMetaMax = 96;                  // байтів UTF-8 на поле метаданих
 inline constexpr uint32_t kBtPosNotifS = 2;                 // період AVRCP-повідомлень позиції, с
 inline constexpr uint32_t kBtInactivePauseGapMs = 5000;     // мін. інтервал повторного AVRCP pause
-inline constexpr uint32_t kPairWindowMs = 120000;           // вікно DBG,bt,pair
+inline constexpr uint32_t kPairWindowMs = 120000;           // вікно пари: команда BTPAIR (M7a) і DBG,bt,pair — один код
+// M7a: автозабування. Лічильник рахує лише поспіль «authentication failed, status:9» (за логом бібліотеки A2DP) під час реконекту,
+// який ініціював модуль, до збереженого пристрою. Таймаут і «поза зоною» його не чіпають; скидання: підключення, забування, старт BT.
+inline constexpr uint8_t  kBtAuthFailForget = 2;            // скільки status:9 поспіль → забути пристрій
+inline constexpr int      kBtAuthFailStatus = 9;            // значення auth_cmpl.stat, що рахується
+inline constexpr uint32_t kBtAuthFailGraceMs = 2000;        // скільки після завершення спроби ще приписуємо їй запізнілу подію GAP
+static_assert(kBtAuthFailForget >= 1, "поріг автозабування ≥ 1");
+inline constexpr const char* kNvsKeyBtForget = "bt_forget"; // u8: 1 = ключі звʼязку треба стерти перед наступним connectable (M7a)
 inline constexpr uint32_t kBtPauseBeforeDiscMs = 300;       // макс. очікування зупинки потоку після AVRCP pause перед розривом
 inline constexpr uint32_t kBtPausePollMs = 20;              // крок опитування під час цього очікування
 inline constexpr uint32_t kBtDiscRetryMs = 2000;            // повтор запиту розриву, якщо подія не прийшла
@@ -453,6 +460,7 @@ inline constexpr int kPrioDecoder = 5;   // нижче за audio (6), вище 
 
 // ---- Діагностика ----
 inline constexpr uint32_t kDiagPeriodMs = 60000;
+
 
 
 

@@ -416,7 +416,7 @@ static void test_cmd_table_matches_contract() {
   const E want[] = {{"HELLO", 1, 1}, {"GET", 0, 0},   {"SRC", 1, 1},   {"PLAY", 0, 0}, {"PAUSE", 0, 0},
                     {"TOGGLE", 0, 0}, {"STOP", 0, 0}, {"NEXT", 0, 0},  {"PREV", 0, 0}, {"FNEXT", 0, 0},
                     {"FPREV", 0, 0},  {"SHUF", 1, 1}, {"REP", 1, 1},   {"HB", 1, 1},
-                    {"LVL", 2, 2}};
+                    {"LVL", 2, 2},    {"BTPAIR", 0, 0}, {"BTFORGET", 0, 0}};  // M7a: контракт v4
   for (const E& e : want) {
     const CmdDef* d = findCmd(e.n);
     TEST_ASSERT_NOT_NULL(d);
@@ -426,7 +426,7 @@ static void test_cmd_table_matches_contract() {
   // зарезервовані: є в таблиці (роутер відповідає not_implemented), інших команд зверх контракту нема
   TEST_ASSERT_NOT_NULL(findCmd("LIST"));
   TEST_ASSERT_NOT_NULL(findCmd("PLAYFILE"));
-  TEST_ASSERT_EQUAL_size_t(sizeof(want) / sizeof(want[0]) + 2, kCmdCount);
+  TEST_ASSERT_EQUAL_size_t(sizeof(want) / sizeof(want[0]) + 2, kCmdCount);  // + LIST, PLAYFILE
   TEST_ASSERT_NULL(findCmd("EQ"));    // M6c: EQ видалено з контракту → unknown_cmd
   TEST_ASSERT_NULL(findCmd("play"));  // регістр значущий → unknown_cmd
   TEST_ASSERT_NULL(findCmd("DBG"));   // DBG — лише UART0, не частина контракту
@@ -455,6 +455,12 @@ static void test_arity_model() {
   TEST_ASSERT_FALSE(arityOk("SHUF"));
   TEST_ASSERT_FALSE(arityOk("REP"));
   TEST_ASSERT_FALSE(arityOk("FOO"));       // невідома команда
+  TEST_ASSERT_TRUE(arityOk("BTPAIR"));     // M7a
+  TEST_ASSERT_TRUE(arityOk("BTFORGET"));
+  TEST_ASSERT_FALSE(arityOk("BTPAIR,1"));
+  TEST_ASSERT_FALSE(arityOk("BTPAIR,"));   // порожній аргумент теж аргумент
+  TEST_ASSERT_FALSE(arityOk("BTFORGET,x"));
+  TEST_ASSERT_FALSE(arityOk("btpair"));    // регістр значущий
 }
 
 static void test_errc_codes_match_contract() {
@@ -483,7 +489,7 @@ static void test_split_edge_cases() {
 }
 
 
-// ---------------- M6b/M6c: LVL, proto_ver = 3 ----------------
+// ---------------- M6b/M6c/M7a: LVL, proto_ver = 4 ----------------
 
 // Модель роутера до виклику apply*: пошук у таблиці, перевірка арності, далі applyLvl.
 // true — команда прийнята й застосована; false — роутер відповів би ERR,bad_arg,<NAME> (або unknown_cmd).
@@ -510,8 +516,8 @@ static void expectLvl(int bt, int sd, int usb) {
   TEST_ASSERT_EQUAL_INT(usb, level::getDb(level::Slot::Usb));
 }
 
-static void test_proto_ver_is_3() {
-  TEST_ASSERT_EQUAL_INT(3, kProtoVer);
+static void test_proto_ver_is_4() {
+  TEST_ASSERT_EQUAL_INT(4, kProtoVer);
   char buf[256];
   Arg a[] = {Arg::T(FW_VERSION), Arg::N(kProtoVer)};  // як Events::ready()
   size_t len = encodeFrame(buf, sizeof buf, "READY", a, 2);
@@ -524,7 +530,7 @@ static void test_proto_ver_is_3() {
   TEST_ASSERT_TRUE(splitBody(s.last, m));
   TEST_ASSERT_EQUAL_STRING("READY", m.name);
   TEST_ASSERT_EQUAL_UINT8(2, m.argc);
-  TEST_ASSERT_EQUAL_STRING("3", m.args[1]);
+  TEST_ASSERT_EQUAL_STRING("4", m.args[1]);
 }
 
 static void test_parse_ints() {
@@ -547,16 +553,18 @@ static void test_parse_ints() {
   TEST_ASSERT_FALSE(parseSInt(nullptr, v));
 }
 
-// HELLO: чужа версія (зокрема стара 1 і 2) → лише READY; наша 3 → READY + повний стан (його шле app).
+// HELLO: чужа версія (зокрема стара 1, 2 і 3) → лише READY; наша 4 → READY + повний стан (його шле app).
 static void test_hello_version_policy() {
   long v = 0;
   TEST_ASSERT_TRUE(helloVerdict("1", kProtoVer, v) == HelloVerdict::ReadyOnly);
   TEST_ASSERT_EQUAL_INT(1, (int)v);
-  TEST_ASSERT_TRUE(helloVerdict("2", kProtoVer, v) == HelloVerdict::ReadyOnly);  // M6c: v2 застаріла
+  TEST_ASSERT_TRUE(helloVerdict("2", kProtoVer, v) == HelloVerdict::ReadyOnly);  // v2 застаріла
   TEST_ASSERT_EQUAL_INT(2, (int)v);
-  TEST_ASSERT_TRUE(helloVerdict("3", kProtoVer, v) == HelloVerdict::Full);
+  TEST_ASSERT_TRUE(helloVerdict("3", kProtoVer, v) == HelloVerdict::ReadyOnly);  // M7a: v3 застаріла
   TEST_ASSERT_EQUAL_INT(3, (int)v);
-  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::ReadyOnly);
+  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::Full);
+  TEST_ASSERT_EQUAL_INT(4, (int)v);
+  TEST_ASSERT_TRUE(helloVerdict("5", kProtoVer, v) == HelloVerdict::ReadyOnly);
   TEST_ASSERT_TRUE(helloVerdict("0", kProtoVer, v) == HelloVerdict::ReadyOnly);
   TEST_ASSERT_TRUE(helloVerdict("abc", kProtoVer, v) == HelloVerdict::BadArg);
   TEST_ASSERT_TRUE(helloVerdict("", kProtoVer, v) == HelloVerdict::BadArg);
@@ -644,6 +652,129 @@ static void test_audio_cmd_frames() {
 }
 
 
+// ---------------- M7a: BTPAIR, BTFORGET, BT,pairing, ----------------
+
+enum class Out : uint8_t { Unknown, BadArg, Ok };
+
+// Модель розбору роутера для команд без спеціальних аргументів: що саме він зробив би з тілом кадру.
+// detail — те, що потрапило б у ERR (<NAME>); id — CmdId команди, що йде в чергу до app.
+static Out routeOutcome(const char* body, char* detail, size_t cap, CmdId& id) {
+  char tmp[160];
+  strncpy(tmp, body, sizeof tmp - 1);
+  tmp[sizeof tmp - 1] = 0;
+  Msg m;
+  detail[0] = 0;
+  if (!splitBody(tmp, m)) return Out::Unknown;
+  const CmdDef* d = findCmd(m.name);
+  if (!d) {
+    strncpy(detail, m.name, cap - 1);
+    detail[cap - 1] = 0;
+    return Out::Unknown;  // ERR,unknown_cmd,<NAME>
+  }
+  strncpy(detail, d->name, cap - 1);
+  detail[cap - 1] = 0;
+  id = d->id;
+  if (m.tooMany || m.argc < d->minArgs || m.argc > d->maxArgs) return Out::BadArg;  // ERR,bad_arg,<NAME>
+  return Out::Ok;
+}
+
+static void test_bt_frame_examples() {
+  // Приклади з контракту v4 (суми пораховано окремо й звірено): XOR усіх байтів BODY.
+  struct E { const char* frame; const char* body; };
+  const E ex[] = {{"$BTPAIR*1C\n", "BTPAIR"}, {"$BTFORGET*1B\n", "BTFORGET"}, {"$BT,pairing,*7C\n", "BT,pairing,"},
+                  {"$BT,disconnected,*17\n", "BT,disconnected,"}};
+  for (const E& e : ex) {
+    Sink s;
+    FrameParser p(cb, &s);
+    feedStr(p, e.frame);
+    TEST_ASSERT_EQUAL_INT(1, s.n);
+    TEST_ASSERT_EQUAL_STRING(e.body, s.last);
+    TEST_ASSERT_EQUAL_HEX8(xorSum(e.body, strlen(e.body)), xorSum(s.last, strlen(s.last)));
+  }
+  char buf[256];
+  encodeFrame(buf, sizeof buf, "BTPAIR", nullptr, 0);
+  TEST_ASSERT_EQUAL_STRING("$BTPAIR*1C\n", buf);
+  encodeFrame(buf, sizeof buf, "BTFORGET", nullptr, 0);
+  TEST_ASSERT_EQUAL_STRING("$BTFORGET*1B\n", buf);
+  // BT,pairing, — як Events::btPairing(): токен pairing і порожнє текстове поле
+  Arg pa[] = {Arg::S("pairing"), Arg::T("")};
+  encodeFrame(buf, sizeof buf, "BT", pa, 2);
+  TEST_ASSERT_EQUAL_STRING("$BT,pairing,*7C\n", buf);
+  // BT,disconnected, — як Events::bt(false, "")
+  Arg da[] = {Arg::S("disconnected"), Arg::T("")};
+  encodeFrame(buf, sizeof buf, "BT", da, 2);
+  TEST_ASSERT_EQUAL_STRING("$BT,disconnected,*17\n", buf);
+  // Існуючі стани connected/disconnected з імʼям не змінились
+  Arg ca[] = {Arg::S("connected"), Arg::T("POCO M6 Pro")};
+  encodeFrame(buf, sizeof buf, "BT", ca, 2);
+  TEST_ASSERT_EQUAL_INT(0, strncmp(buf, "$BT,connected,POCO M6 Pro*", 26));
+}
+
+static void test_bt_cmd_routing() {
+  char det[32];
+  CmdId id = CmdId::Hb;
+  TEST_ASSERT_TRUE(routeOutcome("BTPAIR", det, sizeof det, id) == Out::Ok);
+  TEST_ASSERT_TRUE(id == CmdId::BtPair);
+  TEST_ASSERT_TRUE(routeOutcome("BTFORGET", det, sizeof det, id) == Out::Ok);
+  TEST_ASSERT_TRUE(id == CmdId::BtForget);
+  TEST_ASSERT_EQUAL_STRING("BTPAIR", cmdName(CmdId::BtPair));
+  TEST_ASSERT_EQUAL_STRING("BTFORGET", cmdName(CmdId::BtForget));  // деталь ERR,bad_state,<NAME> у SourceManager
+}
+
+static void test_bt_cmd_bad_arg_and_unknown() {
+  char det[32];
+  CmdId id = CmdId::Hb;
+  TEST_ASSERT_TRUE(routeOutcome("BTPAIR,1", det, sizeof det, id) == Out::BadArg);
+  TEST_ASSERT_EQUAL_STRING("BTPAIR", det);  // ERR,bad_arg,BTPAIR
+  TEST_ASSERT_TRUE(routeOutcome("BTPAIR,", det, sizeof det, id) == Out::BadArg);
+  TEST_ASSERT_TRUE(routeOutcome("BTFORGET,x", det, sizeof det, id) == Out::BadArg);
+  TEST_ASSERT_EQUAL_STRING("BTFORGET", det);  // ERR,bad_arg,BTFORGET
+  TEST_ASSERT_TRUE(routeOutcome("BTFORGET,1,2,3,4,5,6,7,8,9", det, sizeof det, id) == Out::BadArg);  // tooMany
+  TEST_ASSERT_TRUE(routeOutcome("btpair", det, sizeof det, id) == Out::Unknown);
+  TEST_ASSERT_EQUAL_STRING("btpair", det);  // ERR,unknown_cmd,btpair
+  TEST_ASSERT_TRUE(routeOutcome("BTSCAN", det, sizeof det, id) == Out::Unknown);
+  TEST_ASSERT_TRUE(routeOutcome("SCOPE,x", det, sizeof det, id) == Out::Unknown);      // M7b: ще не в контракті
+  TEST_ASSERT_TRUE(routeOutcome("AUTOSTART,1", det, sizeof det, id) == Out::Unknown);  // M7b
+  // ERR-кадри, які відправив би роутер/SourceManager
+  char buf[256];
+  Arg e1[] = {Arg::S(errc::kBadState), Arg::T("BTPAIR")};
+  encodeFrame(buf, sizeof buf, "ERR", e1, 2);
+  TEST_ASSERT_EQUAL_STRING("$ERR,bad_state,BTPAIR*16\n", buf);
+  Arg e2[] = {Arg::S(errc::kBadArg), Arg::T("BTPAIR")};
+  encodeFrame(buf, sizeof buf, "ERR", e2, 2);
+  TEST_ASSERT_EQUAL_STRING("$ERR,bad_arg,BTPAIR*15\n", buf);
+  Arg e3[] = {Arg::S(errc::kBadArg), Arg::T("BTFORGET")};
+  encodeFrame(buf, sizeof buf, "ERR", e3, 2);
+  TEST_ASSERT_EQUAL_STRING("$ERR,bad_arg,BTFORGET*12\n", buf);
+}
+
+static void test_hello_3_is_foreign_in_v4() {
+  // Повний шлях: кадр HELLO,3 → парсер → вердикт: лише READY (без стану й ERR); HELLO,4 → повний стан.
+  char buf[64];
+  const char* b3 = "HELLO,3";
+  snprintf(buf, sizeof buf, "$%s*%02X\n", b3, xorSum(b3, strlen(b3)));
+  TEST_ASSERT_EQUAL_STRING("$HELLO,3*5D\n", buf);
+  Sink s;
+  FrameParser p(cb, &s);
+  feedStr(p, buf);
+  TEST_ASSERT_EQUAL_INT(1, s.n);
+  Msg m;
+  TEST_ASSERT_TRUE(splitBody(s.last, m));
+  long v = 0;
+  TEST_ASSERT_TRUE(helloVerdict(m.args[0], kProtoVer, v) == HelloVerdict::ReadyOnly);
+  TEST_ASSERT_EQUAL_INT(3, (int)v);
+  TEST_ASSERT_EQUAL_STRING("$HELLO,4*5A\n", (snprintf(buf, sizeof buf, "$HELLO,4*%02X\n", xorSum("HELLO,4", 7)), buf));
+  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::Full);
+}
+
+static void test_v4_does_not_add_m7b_commands() {
+  TEST_ASSERT_NULL(findCmd("SCOPE"));      // SCOPE/AUTOSTART — завдання M7b
+  TEST_ASSERT_NULL(findCmd("AUTOSTART"));
+  TEST_ASSERT_NOT_NULL(findCmd("BTPAIR"));
+  TEST_ASSERT_NOT_NULL(findCmd("BTFORGET"));
+}
+
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_examples_parse);
@@ -673,7 +804,7 @@ int main(int, char**) {
   RUN_TEST(test_arity_model);
   RUN_TEST(test_errc_codes_match_contract);
   RUN_TEST(test_split_edge_cases);
-  RUN_TEST(test_proto_ver_is_3);
+  RUN_TEST(test_proto_ver_is_4);
   RUN_TEST(test_parse_ints);
   RUN_TEST(test_hello_version_policy);
   RUN_TEST(test_lvl_valid);
@@ -682,5 +813,11 @@ int main(int, char**) {
   RUN_TEST(test_lvl_bad_slot);
   RUN_TEST(test_lvl_not_number);
   RUN_TEST(test_audio_cmd_frames);
+  RUN_TEST(test_bt_frame_examples);
+  RUN_TEST(test_bt_cmd_routing);
+  RUN_TEST(test_bt_cmd_bad_arg_and_unknown);
+  RUN_TEST(test_hello_3_is_foreign_in_v4);
+  RUN_TEST(test_v4_does_not_add_m7b_commands);
   return UNITY_END();
 }
+

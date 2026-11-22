@@ -1,6 +1,6 @@
 # Медіамодуль WROOM (ESP32-WROOM-32, без PSRAM)
 
-Прошивка `FW_VERSION = 0.3.0`, `proto_ver = 3`. Контракт із головним S3: [docs/UART_CONTRACT.md](docs/UART_CONTRACT.md).
+Прошивка `FW_VERSION = 0.3.0`, `proto_ver = 4`. Контракт із головним S3: [docs/UART_CONTRACT.md](docs/UART_CONTRACT.md).
 
 ## 1. Призначення
 
@@ -46,7 +46,7 @@
 - `esp32dev_usb` — стенд CH376S: успадковує `esp32dev_test` і додає `-DENABLE_USB_CH376=1` та `-DUSE_BLOCK_DEVICE_INTERFACE=1` (M4b3: власний блочний пристрій для SdFat). Не для релізу.
 - `esp32dev_usb_poll` — M4c2: запасний режим присутності (`-DUSB_PRESENCE_MODE=2`: опитування чіпа раз на 3 с замість INT#). Лише якщо експеримент паркування (`hwcheck_M4c2.md`) не пройшов. Не для релізу.
 - `esp32dev_usb1m` — M4b4: стенд вимірів на резервній швидкості 1 Мбод (`-DUSB_FORCE_BAUD_REF=1`: після еталона 2 Мбод не пробуються). Не для релізу.
-- `native` — юніт-тести (`pio test -e native`). Збирає `proto/frame`, `proto/cmd_args`, `media/id3`, `media/shuffle`, `storage/resume_record`, `storage/settings_record`, `storage/boot_guard`, `usb/ch376`, `usb/ch376_fs`, `usb/ch376_file_reader`, `usb/ch376_disk`, `usb/disk_probe`, `usb/ch376_blockdev`, `usb/usb_volume_core`, `usb/usb_bringup`, `usb/usb_presence_core`, `media/playlist`, `media/scanner` (тести M4b4: `test_usb_src`; M4c2: `test_usb_m4c2` — bring-up і відкриття по кроках, автомат присутності).
+- `native` — юніт-тести (`pio test -e native`). Збирає `proto/frame`, `proto/cmd_args`, `media/id3`, `media/shuffle`, `storage/resume_record`, `storage/settings_record`, `storage/boot_guard`, `usb/ch376`, `usb/ch376_fs`, `usb/ch376_file_reader`, `usb/ch376_disk`, `usb/disk_probe`, `usb/ch376_blockdev`, `usb/usb_volume_core`, `usb/usb_bringup`, `usb/usb_presence_core`, `media/playlist`, `media/scanner`, `sources/bt_pair_core` (M7a: `test_bt_pair` — вікно пари й лічильник автозабування; `test_proto` — розбір `BTPAIR`/`BTFORGET`, `HELLO,3` як чужа версія) (тести M4b4: `test_usb_src`; M4c2: `test_usb_m4c2` — bring-up і відкриття по кроках, автомат присутності).
 
 Команди (COM-порт підставити свій):
 
@@ -112,14 +112,17 @@ SdFat не потокобезпечний: усі виклики серіалі�
 
 Кадр: `$BODY*XX\n`, XOR-сума двома hex-цифрами, LF. Максимум 255 Б. Повний опис, команди, події, семантика і приклади: [docs/UART_CONTRACT.md](docs/UART_CONTRACT.md). Будь-яка зміна контракту — нова `proto_ver` і одночасне оновлення обох сторін.
 
-**proto_ver = 3 (M6c).** Історія: v1 → v2 — додано `EQ` і `LVL`; v2 → v3 — видалено `EQ`. Константа `kProtoVer` лише в `src/config.h`.
+**proto_ver = 4 (M7a).** Історія: v1 → v2 — додано `EQ` і `LVL`; v2 → v3 — видалено `EQ`; v3 → v4 — `BTPAIR`, `BTFORGET`, подія `BT,pairing,`, автозабування. Константа `kProtoVer` лише в `src/config.h`. `SCOPE` і `AUTOSTART` додаються у v4 наступним завданням M7b (зараз їх немає: `ERR,unknown_cmd`).
 
-- Після `HELLO,3`: `READY` і повний стан, далі S3 шле `SHUF`, `REP`, потім три `LVL`. `HELLO` з іншою версією (зокрема `HELLO,1` і `HELLO,2`) — лише `READY` (у ньому proto = 3), без стану й `ERR`.
+- Після `HELLO,4`: `READY` і повний стан, далі S3 шле `SHUF`, `REP`, потім три `LVL`. `HELLO` з іншою версією (зокрема `HELLO,1`, `HELLO,2` і `HELLO,3`) — лише `READY` (у ньому proto = 4), без стану й `ERR`.
 - `LVL,<bt|sd|usb>,<дБ>` — цифрове послаблення виходу слота, ціле −40…0; діє, коли це джерело активне.
 - Приймається в будь-якому `state` і при `src=off`, без підтверджень і подій; у `STATE`/`GET` нічого не додається. Некоректна → `ERR,bad_arg,LVL`, нічого не застосовується.
 - `EQ,…` (будь-які аргументи) → `ERR,unknown_cmd,EQ`: команди більше немає.
 - Значення лише в RAM (NVS не пишемо): після перезавантаження 0 дБ, поки S3 не надішле їх знову.
 - Виконує роутер у задачі `link_rx`/`console` (без черги до `app`): `level::setDb` атомарний, як і в `DBG,lvl`. Консоль UART0 приймає той самий рядок: `LVL,sd,-20`; застосоване показує `DBG,lvl`.
+- **`BTPAIR`** (без аргументів; зайві → `ERR,bad_arg,BTPAIR`). Лише при `src=bt`, інакше `ERR,bad_state,BTPAIR` (так само, якщо телефон уже підключено). Відкриває вікно видимості `kPairWindowMs` (120 с) тим самим кодом, що й `DBG,bt,pair`; подія `BT,pairing,` один раз при відкритті, повторний `BTPAIR` лише перезапускає таймер. Вікно закривається підключенням, таймером або виходом із `src=bt`; без підключення — одна `BT,disconnected,`.
+- **`BTFORGET`** (без аргументів; зайві → `ERR,bad_arg,BTFORGET`). У будь-якому стані: розрив (якщо є), стирання збереженого телефона й ключів звʼязку (як `DBG,bt,forget`), далі `BT,disconnected,`. При `src≠bt` запис телефона очищується одразу, ключі стираються перед наступним `SRC,bt` (до того, як модуль стане connectable): прапорець NVS `bt_forget` (u8, запис через `NvsStore` → `NvsGate`), переживає перезавантаження.
+- **Автозабування:** `kBtAuthFailForget` (2) поспіль `authentication failed, status:9` під час реконекту, ініційованого модулем, до збереженого пристрою → як `BTFORGET`, а при `src=bt` ще й `BT,pairing,`. Інші невдачі реконекту лічильник не чіпають; скидання — підключення, забування, `SRC,bt`. `status:9` ловиться перевизначенням віртуального `app_gap_callback` у підкласі `A2dpSink` (власний GAP-колбек не реєструється); чиста логіка лічильника й таймера вікна — `src/sources/bt_pair_core.*`.
 
 ## 6. Можливості й ліміти
 
@@ -135,6 +138,7 @@ SdFat не потокобезпечний: усі виклики серіалі�
   - `rsm_sd`, `rsm_usb` — резюме треку.
   - `set_v1` — налаштування (`last_src`, `shuf`, `rep`), блоб 10 Б з CRC32.
   - `boot_crash` — u8, лічильник аварійних перезапусків.
+  - `bt_forget` — u8 (M7a): 1 = ключі звʼязку ще треба стерти перед наступним `SRC,bt` (`BTFORGET` при `src≠bt`).
   - `last_src` — застарілий u8 попередньої версії. Стирається одноразово при старті (M5c6), запису не робиться.
 - **Захист від петлі аварій:** 3 аварійні перезапуски підряд (`kCrashLoopMax`) → режим захисту на цей запуск. Лічильник скидається після 60 с стабільної роботи (`kBootStableMs`).
 - **ID3:** v2 (Latin1, UTF-16, UTF-8), до 48 кадрів, до 32 КБ читання. Кирилиця в cp1251 розпізнається евристично (`kId3Cp1251Pct = 50`). Вихід завжди UTF-8.
@@ -154,8 +158,8 @@ SdFat не потокобезпечний: усі виклики серіалі�
 | `DBG,media` | Присутність SD, card-detect, лічильники Inserted/Removed |
 | `DBG,media,ins \| rem` | **[test]** Імітація події картки. `rem` — відмонтування, далі авто-mount |
 | `DBG,bt` | Стан BT, кодек, частота, лічильники PCM, метадані |
-| `DBG,bt,pair` | Вікно видимості 120 с |
-| `DBG,bt,forget` | Забути телефон |
+| `DBG,bt,pair` | Вікно видимості 120 с (той самий код, що й команда `BTPAIR`) |
+| `DBG,bt,forget` | Забути телефон (той самий код, що й команда `BTFORGET`; при `src≠bt` ключі стираються при наступному `SRC,bt`) |
 | `DBG,bt,reset` | Скинути лічильники BT |
 | `DBG,sd` | Присутність, SPI, тип/FS/обсяг |
 | `DBG,scan` | Підсумок останнього скану |
@@ -213,7 +217,7 @@ SdFat не потокобезпечний: усі виклики серіалі�
 Усі скрипти потребують `pyserial` (`pip install pyserial`). Адаптер USB-UART 3,3 В: TX → GPIO32, RX ← GPIO33, спільна земля. S3 має бути відʼєднаний від GPIO32/33.
 
 - `tools/m5c1_series.py COMx [серій=20] [read|decode]` — серія `DBG,failnext,1` + `NEXT` через UART0. **Потребує `esp32dev_test`.** Лог: `m5c1_series.log`.
-- `tools/m5c4_frames.py COMx [--only a,b] [--list] [--usb-expected 0|1] [--usb-flash] [--expect-title назва] [--max-next 5]` — перевірка протоколу UART1 (proto_ver = 3, зокрема сценарії `eq_lvl`, `eq_lvl_bad`: лише `LVL`, кадри `EQ` → `unknown_cmd`): PASS/FAIL/SKIP/INFO. Код виходу: 0 — без FAIL, 1 — є FAIL, 2 — порт або передумова.
+- `tools/m5c4_frames.py COMx [--only a,b] [--list] [--usb-expected 0|1] [--usb-flash] [--expect-title назва] [--max-next 5]` — перевірка протоколу UART1 (proto_ver = 4, зокрема сценарії `eq_lvl`, `eq_lvl_bad`: лише `LVL`, кадри `EQ` → `unknown_cmd`; M7a: `bt_pair_state`, `bt_pair`, `bt_forget` — без телефона): PASS/FAIL/SKIP/INFO. Код виходу: 0 — без FAIL, 1 — є FAIL, 2 — порт або передумова.
 - `tools/m4c2_hotplug.py --ctl COMx [--dbg COMy] [--repeat 3] [--cycles 10] [--unsupported] [--sd] [--bt] [--no-flash-latency]` — M4c2: інтерактивна перевірка присутності флешки (вставлення/виймання, під SD і BT) і затримок SRC/GET під час відкриття USB. Код виходу: 0 — без FAIL.
 - `tools/m5c5_src_stress.py --ctl COMx --dbg COMy [--cycles 100] [--uart0-log файл] [--seed 1] [--settle 15] [--no-usb] [--usb-flash] [--no-bt] [--warmup 2]` — стрес SRC (UART1 + UART0). Код виходу: 0 — без FAIL.
 - `tools/m5c5_src_stress.py --dbg COMy --burst 50` (і `--burst 200`) — пачка рядків у UART0, без `--ctl`. Код виходу 1, якщо є втрати.
@@ -252,7 +256,7 @@ SdFat не потокобезпечний: усі виклики серіалі�
 
 - **Немає звуку або постійний мʼют.** Перевірити `DAC_MUTE_ACTIVE_HIGH` проти реального ЦАП: невідповідність тримає мʼют. `DBG,aout` (мʼют, лічильники). `DBG,tone` при `src=off`.
 - **SD не монтується.** Перевірити картку (FAT) і card-detect (пін 21, LOW = вставлено). `DBG,sd`, `DBG,media`. Hot-plug без перезавантаження: `DBG,media,rem`, далі авто-mount (лише `esp32dev_test`).
-- **BT не підключається.** `DBG,bt`. Вікно сполучення `DBG,bt,pair` (120 с). Старий звʼязок — `DBG,bt,forget`.
+- **BT не підключається.** `DBG,bt`. Вікно сполучення: команда `BTPAIR` або `DBG,bt,pair` (120 с). Старий звʼязок — `BTFORGET` або `DBG,bt,forget`; якщо телефон «забув» модуль, після 2 поспіль `authentication failed, status:9` модуль забуває його сам і відкриває вікно пари.
 - **Плата перезавантажується при відкритті UART0.** Відкриття порту може скинути ESP32 через DTR/RTS. Це очікувано, не помилка.
 - **Помилка «модуль недоступний» на S3.** Немає валідного кадру 3 с. Перевірити лінію GPIO32/33 і рівні 3,3 В. Перевірити `DBG,link`.
 - **Незнайомий ключ NVS у логах.** Після оновлення перший запуск пише `застарілий ключ last_src стерто`. Далі рядка немає.
@@ -298,3 +302,4 @@ SdFat не потокобезпечний: усі виклики серіалі�
 - `SRC,usb` при фоновому `unsupported`: перше відкриття повне (з самоперевіркою); вердикт кешується до наступного вставлення/виймання.
 - `DBG,heap,caps[,мітка]` (збірки з USB): heap_caps 8BIT/INTERNAL; у логу з'являються рядки «новий min_free … остання фаза …».
 - Прибрано: `UsbMediaPolicy`, `USB_SCAN_STAGE` (кроки 1–5, env `esp32dev_usb_s1..s4`), режим одного проходу Scanner, `ioLock/ioUnlock`.
+
