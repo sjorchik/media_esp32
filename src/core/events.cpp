@@ -1,13 +1,19 @@
 #include "core/events.h"
 
+#include <string.h>
+
 #include "config.h"
 #include "proto/frame.h"
 #include "proto/link.h"
 #include "proto/proto_table.h"
+#include "util/log.h"
 
 using proto::Arg;
 
 namespace {
+constexpr const char* TAG = "events";
+volatile bool s_quietNoMedia = false;  // M7b: лише app-задача пише; решта читає (атомарний байт)
+
 void emit(const char* name, const Arg* a, size_t n, Link::Pri pri) {
   char buf[proto::kMaxFrame + 1];
   size_t len = proto::encodeFrame(buf, sizeof buf, name, a, n);
@@ -40,6 +46,18 @@ void Events::btPairing() {
   emit(proto::ev::kBt, a, 2, Link::Pri::Hi);
 }
 
+void Events::scope(bool folderOnly) {
+  Arg a[] = {Arg::N(folderOnly ? 1 : 0)};
+  emit(proto::ev::kScope, a, 1, Link::Pri::Hi);
+}
+
+void Events::autostart(bool on) {
+  Arg a[] = {Arg::N(on ? 1 : 0)};
+  emit(proto::ev::kAutostart, a, 1, Link::Pri::Hi);
+}
+
+void Events::quietNoMedia(bool on) { s_quietNoMedia = on; }
+
 void Events::meta(const char* artist, const char* title, const char* album) {
   Arg a[] = {Arg::T(artist), Arg::T(title), Arg::T(album)};
   emit(proto::ev::kMeta, a, 3, Link::Pri::Lo);
@@ -61,6 +79,10 @@ void Events::position(uint32_t posS, uint32_t durS) {
 }
 
 void Events::err(const char* code, const char* detail) {
+  if (s_quietNoMedia && code && !strcmp(code, proto::errc::kNoMedia)) {  // M7b: автостарт без носія — лише лог
+    LOGI(TAG, "автостарт: ERR,%s,%s не надіслано", code, detail ? detail : "");
+    return;
+  }
   Arg a[] = {Arg::S(code), Arg::T(detail)};
   emit(proto::ev::kErr, a, (detail && *detail) ? 2 : 1, Link::Pri::Hi);
 }

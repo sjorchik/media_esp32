@@ -62,7 +62,7 @@ void help() {
   LOGI(TAG, "DBG,shuf — shuffle: режим, коло k/N, початок перестановки, хвіст історії, якість esp_random() | DBG,shuftest — самоперевірка рушія (OK/FAIL)");
   LOGI(TAG, "DBG,resume — що збережено в NVS для активного SD (шлях, зсув, мс, CRC) і що знайдено в плейлисті | DBG,resume,clear — стерти запис");
   LOGI(TAG, "DBG,resume,tail,<мс> — резюме поточного треку = кінець мінус N мс (потрібен play/pause)");
-  LOGI(TAG, "DBG,boot — причина перезапуску, аварійний?, лічильник, режим захисту, AUTO_RESUME_SOURCE | DBG,boot,clear — скинути лічильник");
+  LOGI(TAG, "DBG,boot — причина перезапуску, аварійний?, лічильник, режим захисту, AUTOSTART | DBG,boot,clear — скинути лічильник");
 #if BOOT_TEST_CMDS
   LOGI(TAG, "DBG,boot,crash — abort() (тест аварії) | DBG,boot,set,<0..255> — виставити лічильник (тест)");
 #endif
@@ -211,8 +211,9 @@ void DebugCmds::handle(const proto::Msg& m) {
     char nm[33];
     DeviceState::btName(nm, sizeof nm);
     Link::Stats s = Link::stats();
-    LOGI(TAG, "src=%s state=%s shuf=%d rep=%u", srcName(g_sources.current()),
-         stateName(g_sources.state()), g_sources.shuffle() ? 1 : 0, (unsigned)g_sources.repeat());
+    LOGI(TAG, "src=%s state=%s shuf=%d rep=%u scope=%d autostart=%d", srcName(g_sources.current()),
+         stateName(g_sources.state()), g_sources.shuffle() ? 1 : 0, (unsigned)g_sources.repeat(), g_sources.scope() ? 1 : 0,
+         g_sources.autostart() ? 1 : 0);
     LOGI(TAG, "media sd=%d usb=%d | bt=%d '%s' | dac_muted=%d", DeviceState::sd(), DeviceState::usb(),
          DeviceState::btConnected(), nm, g_audio.isMuted());
     LOGI(TAG, "link good=%u bad=%u dropped=%u partner=%s", (unsigned)s.good, (unsigned)s.bad,
@@ -411,7 +412,3 @@ void DebugCmds::handle(const proto::Msg& m) {
     LOGW(TAG, "невідома DBG-команда '%s' (DBG,help)", c);
   }
 }
-
-
-
-

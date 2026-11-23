@@ -11,6 +11,10 @@ void state(SrcId src, PlayState st, bool shuf, uint8_t rep);
 void media(bool sd, bool usb);
 void bt(bool connected, const char* name);
 void btPairing();   // M7a: BT,pairing, (третє поле порожнє) — вікно пари відкрито
+void scope(bool folderOnly);   // M7b: SCOPE,<0|1> — віддзеркалення при зміні і в повному стані
+void autostart(bool on);       // M7b: AUTOSTART,<0|1> — те саме
+// M7b: на час автостарту ERR,no_media не шлеться (лише лог): відмова автостарту тиха, src повертається в off.
+void quietNoMedia(bool on);
 void meta(const char* artist, const char* title, const char* album);
 void track(uint16_t n, uint16_t total);
 void folder(const char* name, uint16_t count);

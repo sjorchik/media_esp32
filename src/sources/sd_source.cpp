@@ -20,6 +20,7 @@
 #include "util/heap_phases.h"
 #include "util/stall_watch.h"
 #include "util/log.h"
+#include "media/scope.h"
 #include "util/utf8.h"
 
 namespace {
@@ -415,6 +416,7 @@ void SdSource::finishScan(Scanner::St r) {
     off = ms = 0;
   }
   cur_ = rt;
+  fitScope();  // M7b: SCOPE=1 → набір = папка збереженого треку (резюме від SCOPE не залежить)
   if (nav_.on()) nav_.startAt(cur_);
   st_ = PlayState::Stop;
   emitTrackInfo((int32_t)(ms / 1000));  // TRACK, FOLDER, META, TIME (збережена позиція); далі STATE,sd,play від менеджера
@@ -512,9 +514,25 @@ void SdSource::takeTags(bool emit) {
   if (emit) pushMeta();
 }
 
+// M7b: набір навігації за SCOPE. Діапазон лише міняється в ShufNav (пул shuffle перебудовується, історія лишається).
+bool SdSource::fitScope() {
+  if (!pl_.tracks()) return false;
+  const Scope::Range r = Scope::range(pl_, scope_, cur_);
+  if (r.lo == nav_.rangeLo() && r.cnt == nav_.rangeCnt()) return false;
+  nav_.setRange(r.lo, r.cnt);
+  return true;
+}
+
+// M7b: SCOPE=0 → номер у всьому списку; SCOPE=1 → номер у папці й кількість треків папки.
+void SdSource::emitTrackNo() {
+  uint16_t n = (uint16_t)(cur_ + 1), total = pl_.tracks();
+  Scope::trackPos(pl_, scope_, cur_, n, total);
+  Events::track(n, total);
+}
+
 // Порядок за контрактом: TRACK, FOLDER, META, TIME (STATE додасть менеджер, якщо стан змінився)
 void SdSource::emitTrackInfo(int32_t timeS) {
-  Events::track(cur_ + 1, pl_.tracks());
+  emitTrackNo();
   emitFolder();
   emitMeta();
   if (timeS > 0) Events::position((uint32_t)timeS, 0);  // відновлення: тривалість зʼявиться з першим кадром
@@ -562,11 +580,22 @@ void SdSource::setShuffle(bool on) {
   if (on && active_ && (st_ == PlayState::Stop || st_ == PlayState::Play || st_ == PlayState::Pause)) nav_.startAt(cur_);
 }
 
+// SCOPE: поточний трек не переривається. Зміна на активному носії: набір і пул shuffle перебудовуються, одразу шлеться
+// TRACK (після відлуння SCOPE від менеджера). У scan/idle лише запамʼятовується — набір підбере finishScan.
+void SdSource::setScope(bool folderOnly) {
+  if (folderOnly == scope_) return;
+  scope_ = folderOnly;
+  LOGI(TAG, "scope %s", folderOnly ? "папка" : "увесь носій");
+  if (!active_ || !pl_.tracks()) return;
+  if (st_ != PlayState::Stop && st_ != PlayState::Play && st_ != PlayState::Pause) return;
+  if (fitScope() && nav_.on()) nav_.startAt(cur_);
+  emitTrackNo();
+}
+
 // NEXT/PREV/FNEXT/FPREV: циклічно; з stop/pause одразу починають відтворення. Ручна команда скидає лічильник помилок.
 Res SdSource::nav(Nav k) {
   Res r = ready();
   if (r != Res::Ok) return r;
-  const uint16_t total = pl_.tracks();
   Pick p{cur_, HAct::Push, 'N', false};
   switch (k) {
     case Nav::Next:
@@ -579,21 +608,9 @@ Res SdSource::nav(Nav k) {
     }
     case Nav::FNext:
     case Nav::FPrev: {
-      int f = pl_.folderOf(cur_);
-      if (f < 0) return Res::BadState;
-      uint32_t first = pl_.folderFirst(f);
-      uint16_t to;
-      char why;
-      if (k == Nav::FNext) {  // папки — суцільні діапазони: наступна починається одразу за кінцем поточної
-        uint32_t end = first + pl_.folderTracks(f);
-        to = end >= total ? 0 : (uint16_t)end;
-        why = 'F';
-      } else {                // перша доріжка папки, що містить трек перед першим треком поточної
-        int pf = pl_.folderOf((uint16_t)(first ? first - 1 : total - 1));
-        if (pf < 0) return Res::BadState;
-        to = pl_.folderFirst(pf);
-        why = 'B';
-      }
+      uint16_t to;  // папки — суцільні діапазони (Scope::folderJump); циклічно
+      if (!Scope::folderJump(pl_, cur_, k == Nav::FNext, to)) return Res::BadState;
+      const char why = (k == Nav::FNext) ? 'F' : 'B';
       p = nav_.jump(to, why);  // у shuffle: незіграний міняється з елементом на вказівнику; в обох випадках — в історію
       break;
     }
@@ -624,6 +641,7 @@ Res SdSource::startTrack(uint16_t n, uint32_t off, uint32_t ms) {
   st_ = PlayState::Stop;  // status() = 0/0, доки сесія не стартувала (відкриття може не вдатись)
   if (n != cur_) {
     cur_ = n;
+    if (fitScope() && nav_.on()) nav_.startAt(cur_);  // M7b: інша папка → новий набір, пул без переривання (до TRACK: номер у папці)
     emitTrackInfo();  // TRACK, FOLDER, META, TIME; STATE додасть менеджер
   }
   if (!media_.reader().open(path)) {
@@ -1073,8 +1091,9 @@ void SdSource::dbgFailNext() {
 // DBG,nav: стан навігації та історія переходів (лише лог).
 void SdSource::dbgNav() {
   uint16_t total = pl_.tracks();
-  LOGI(TAG, "nav: state=%s rep=%u shuf=%d помилок підряд=%u (ліміт %u)", stateName(st_), (unsigned)rep_, nav_.on() ? 1 : 0,
-       (unsigned)errRun_, (unsigned)kPlayErrStop);
+  LOGI(TAG, "nav: state=%s rep=%u shuf=%d scope=%d набір=[%u+%u) помилок підряд=%u (ліміт %u)", stateName(st_), (unsigned)rep_,
+       nav_.on() ? 1 : 0, scope_ ? 1 : 0, (unsigned)nav_.rangeLo(), (unsigned)nav_.rangeCnt(), (unsigned)errRun_,
+       (unsigned)kPlayErrStop);
   if (!total) {
     LOGI(TAG, "nav: плейлист порожній");
   } else {
@@ -1341,7 +1360,3 @@ void SdSource::dbgResume(bool clear) {
     LOGI(TAG, "resume: зараз #%u зсув=%u Б час=%u мс, останній запис зсув=%u Б", (unsigned)cur_ + 1, (unsigned)off, (unsigned)ms,
          (unsigned)rsmLastOff_);
 }
-
-
-
-

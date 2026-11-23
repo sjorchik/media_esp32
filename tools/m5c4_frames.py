@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""M5c4/M5c4b/M6b/M6c/M7a: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=4) на залізі.
+"""M5c4/M5c4b/M6b/M6c/M7a/M7b: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=4) на залізі.
 
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля:
   адаптер TX -> GPIO32 (RX модуля), адаптер RX <- GPIO33 (TX модуля), спільна земля.
@@ -14,6 +14,11 @@ S3 має бути ВІДКЛЮЧЕНИЙ від GPIO32/33 (див. hwcheck_M5c4
 M7a (v4): HELLO,1/2/3 — чужі версії (лише READY,<fw>,4). Сценарії bt_pair_state, bt_forget, bt_pair перевіряють BTPAIR/BTFORGET
 і події BT,pairing, / BT,disconnected, БЕЗ телефона (телефон поблизу, що вже підключений або парується, їх зіпсує: вимкніть BT на телефоні).
 Вони стирають збережений телефон модуля (BTFORGET) і лишають модуль у SRC,off.
+M7b (v4, частина 2): сценарій scope_autostart (без носія) перевіряє SCOPE/AUTOSTART — bad_arg, відлуння лише при зміні, повний
+стан на GET/HELLO (STATE, MEDIA, BT, SCOPE, AUTOSTART); він змінює збережені SCOPE/AUTOSTART у NVS і наприкінці відновлює їх.
+Сценарій scope_nav (потрібна картка SD щонайменше з 2 папками з треками, інакше SKIP) перевіряє SCOPE=1: TRACK у папці, NEXT/PREV
+по колу, FNEXT/FPREV, shuffle лише по папці; наприкінці відновлює SHUF/REP/SCOPE і SRC,off. Автостарт після ребуту скриптом не
+перевіряється (потрібне скидання плати) — див. hwcheck_M7b.md.
 Ручні сценарії (src_sd_nomedia, src_sd_nomedia_repeat) потребують вийнятої картки SD, інакше SKIP.
 Звичайні сценарії (крім SKIP) залишають модуль у SRC,off із початковими shuf/rep.
 """
@@ -28,7 +33,7 @@ except ImportError:  # пояснення замість traceback
     serial = None
 
 MAX_FRAME = 255
-PROTO_VER = 4  # M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
+PROTO_VER = 4  # M7b: SCOPE, AUTOSTART (ще v4); M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
 
 
 # ---------------------------------------------------------------- кадри
@@ -254,13 +259,17 @@ def sc_precond(ctx):
     send(ctx, "SRC,off")
     settle(ctx, 1.5)
     fr = cmd(ctx, "GET")
-    ok, d = expect(fr, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None])])
+    ok, d = expect(fr, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None]),
+                        ("SCOPE", [None]), ("AUTOSTART", [None])])  # M7b: SCOPE і AUTOSTART у повному стані
     if not ok:
         return FAIL, "після SRC,off GET: " + d
     st = fr[0].args
-    ctx.base = {"shuf": st[2], "rep": st[3], "sd": fr[1].args[0], "usb": fr[1].args[1], "bt": fr[2].args[0]}
-    return PASS, "старт src=off idle, shuf=%s rep=%s, media sd=%s usb=%s, bt=%s" % (
-        st[2], st[3], ctx.base["sd"], ctx.base["usb"], ctx.base["bt"])
+    ctx.base = {"shuf": st[2], "rep": st[3], "sd": fr[1].args[0], "usb": fr[1].args[1], "bt": fr[2].args[0],
+                "scope": fr[3].args[0], "autostart": fr[4].args[0]}
+    if ctx.base["scope"] not in ("0", "1") or ctx.base["autostart"] not in ("0", "1"):
+        return FAIL, "SCOPE/AUTOSTART мають бути 0/1: " + fmt(fr)
+    return PASS, "старт src=off idle, shuf=%s rep=%s, media sd=%s usb=%s, bt=%s, scope=%s, autostart=%s" % (
+        st[2], st[3], ctx.base["sd"], ctx.base["usb"], ctx.base["bt"], ctx.base["scope"], ctx.base["autostart"])
 
 
 def sc_bad_checksum(ctx):
@@ -337,7 +346,10 @@ def sc_bad_arg(ctx):
     cases = [("SRC,xyz", "SRC"), ("SRC", "SRC"), ("SRC,sd,x", "SRC"), ("SHUF,2", "SHUF"), ("SHUF", "SHUF"),
              ("SHUF,-1", "SHUF"), ("SHUF,+1", "SHUF"), ("SHUF, 1", "SHUF"), ("SHUF,abc", "SHUF"), ("REP,3", "REP"),
              ("REP", "REP"), ("REP,x", "REP"), ("PLAY,1", "PLAY"), ("GET,1", "GET"), ("NEXT,1", "NEXT"), ("HELLO", "HELLO"),
-             ("BTPAIR,1", "BTPAIR"), ("BTPAIR,", "BTPAIR"), ("BTFORGET,x", "BTFORGET"), ("BTFORGET,1,2", "BTFORGET")]  # M7a
+             ("BTPAIR,1", "BTPAIR"), ("BTPAIR,", "BTPAIR"), ("BTFORGET,x", "BTFORGET"), ("BTFORGET,1,2", "BTFORGET"),  # M7a
+             ("SCOPE", "SCOPE"), ("SCOPE,2", "SCOPE"), ("SCOPE,x", "SCOPE"), ("SCOPE,", "SCOPE"), ("SCOPE,-1", "SCOPE"),
+             ("SCOPE,1,0", "SCOPE"), ("AUTOSTART", "AUTOSTART"), ("AUTOSTART,2", "AUTOSTART"), ("AUTOSTART,x", "AUTOSTART"),
+             ("AUTOSTART,", "AUTOSTART"), ("AUTOSTART,-1", "AUTOSTART"), ("AUTOSTART,1,1", "AUTOSTART")]  # M7b
     for body, nm in cases:
         ok, d = expect(cmd(ctx, body), [("ERR", ["bad_arg", nm])])
         if not ok:
@@ -345,6 +357,10 @@ def sc_bad_arg(ctx):
     fr = cmd(ctx, "GET")
     if not fr or fr[0].name != "STATE" or fr[0].args[2:4] != [ctx.base["shuf"], ctx.base["rep"]]:
         return FAIL, "після bad_arg змінився shuf/rep: " + fmt(fr)
+    sc = [f for f in fr if f.name == "SCOPE"]
+    au = [f for f in fr if f.name == "AUTOSTART"]
+    if not sc or not au or sc[0].args != [ctx.base["scope"]] or au[0].args != [ctx.base["autostart"]]:
+        return FAIL, "після bad_arg змінився scope/autostart: " + fmt(fr)  # M7b: нічого не застосовується
     return PASS, "%d випадків bad_arg, стан не змінився" % len(cases)
 
 
@@ -367,7 +383,8 @@ def sc_off_controls(ctx):
 def sc_hello(ctx):
     fr = cmd(ctx, "HELLO,%d" % PROTO_VER)
     ok, d = expect(fr, [("READY", [None, str(PROTO_VER)]), ("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]]),
-                        ("MEDIA", [None, None]), ("BT", [None, None])])
+                        ("MEDIA", [None, None]), ("BT", [None, None]),
+                        ("SCOPE", [ctx.base["scope"]]), ("AUTOSTART", [ctx.base["autostart"]])])  # M7b
     if not ok:
         return FAIL, "HELLO,%d: %s" % (PROTO_VER, d)
     if not fr[0].args[0]:
@@ -395,7 +412,8 @@ def sc_hello_wrong_ver(ctx):
 
 def sc_get(ctx):
     fr = cmd(ctx, "GET")
-    ok, d = expect(fr, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None])])
+    ok, d = expect(fr, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None]),
+                        ("SCOPE", [None]), ("AUTOSTART", [None])])  # M7b
     if not ok:
         return FAIL, d
     m, b = fr[1].args, fr[2].args
@@ -403,7 +421,7 @@ def sc_get(ctx):
         return FAIL, "MEDIA має бути 0/1: " + fmt(fr)
     if b[0] not in ("connected", "disconnected"):
         return FAIL, "BT: перше поле connected|disconnected: " + fmt(fr)
-    return PASS, "GET при src=off → STATE, MEDIA, BT (без TRACK/FOLDER/META/TIME): " + fmt(fr)
+    return PASS, "GET при src=off → STATE, MEDIA, BT, SCOPE, AUTOSTART (без TRACK/FOLDER/META/TIME): " + fmt(fr)
 
 
 def sc_media_usb(ctx):
@@ -539,7 +557,8 @@ def reset_audio(ctx):
 def get_unchanged(ctx):
     """GET після LVL: у STATE/MEDIA/BT нічого не додано, shuf/rep ті самі."""
     fr = cmd(ctx, "GET")
-    ok, d = expect(fr, [("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]]), ("MEDIA", [None, None]), ("BT", [None, None])])
+    ok, d = expect(fr, [("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]]), ("MEDIA", [None, None]), ("BT", [None, None]),
+                        ("SCOPE", [ctx.base["scope"]]), ("AUTOSTART", [ctx.base["autostart"]])])  # M7b
     if not ok:
         return False, "GET після LVL: " + d
     if len(fr[0].args) != 4 or len(fr[1].args) != 2:
@@ -672,6 +691,187 @@ def sc_bt_pair(ctx):
         settle(ctx, 1.0)
 
 
+# ---------------------------------------------------------------- M7b: SCOPE / AUTOSTART
+def flip(v):
+    return "1" if v == "0" else "0"
+
+
+def sc_scope_autostart(ctx):
+    """SCOPE/AUTOSTART без носія: відлуння лише при зміні (без TRACK при src=off), те саме значення — тиша, bad_arg не змінює стан, повний стан на GET."""
+    s0, a0 = ctx.base["scope"], ctx.base["autostart"]
+    s1, a1 = flip(s0), flip(a0)
+    try:
+        for body, ev, val in (("SCOPE," + s1, "SCOPE", s1), ("AUTOSTART," + a1, "AUTOSTART", a1),
+                              ("SCOPE," + s0, "SCOPE", s0), ("AUTOSTART," + a0, "AUTOSTART", a0)):
+            ok, d = expect(cmd(ctx, body), [(ev, [val])])  # лише відлуння: src=off, TRACK не шлеться
+            if not ok:
+                return FAIL, "%s: %s" % (body, d)
+        for body in ("SCOPE," + s0, "AUTOSTART," + a0):  # те саме значення — події немає
+            mark = ctx.rx.count()
+            send(ctx, body)
+            fr = silence(ctx, mark)
+            if fr:
+                return FAIL, "%s без зміни дав кадри: %s" % (body, fmt(fr))
+        ok, d = expect(cmd(ctx, "SCOPE,2"), [("ERR", ["bad_arg", "SCOPE"])])
+        if not ok:
+            return FAIL, "SCOPE,2: " + d
+        ok, d = expect(cmd(ctx, "AUTOSTART,x"), [("ERR", ["bad_arg", "AUTOSTART"])])
+        if not ok:
+            return FAIL, "AUTOSTART,x: " + d
+        # повний стан після зміни: GET і HELLO віддають нові значення в порядку STATE, MEDIA, BT, SCOPE, AUTOSTART
+        send(ctx, "SCOPE," + s1)
+        send(ctx, "AUTOSTART," + a1)
+        settle(ctx, 0.6)
+        for body in ("GET", "HELLO,%d" % PROTO_VER):
+            fr = cmd(ctx, body)
+            tail = fr[-5:]  # HELLO додає ще READY попереду
+            ok, d = expect(tail, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None]),
+                                  ("SCOPE", [s1]), ("AUTOSTART", [a1])])
+            if not ok:
+                return FAIL, "%s після зміни: %s" % (body, d)
+        return PASS, "SCOPE/AUTOSTART: відлуння лише при зміні, bad_arg без наслідків, повний стан (scope=%s autostart=%s) на GET і HELLO" % (s1, a1)
+    finally:
+        send(ctx, "SCOPE," + s0)
+        send(ctx, "AUTOSTART," + a0)
+        settle(ctx, 0.6)
+
+
+def num(frames, name):
+    """Перший кадр name з frames → список аргументів або None."""
+    for f in frames:
+        if f.name == name:
+            return f.args
+    return None
+
+
+def sd_info(ctx):
+    """GET при активному SD → (TRACK[n,total], FOLDER[name,count]) або None."""
+    fr = cmd(ctx, "GET")
+    t, fo = num(fr, "TRACK"), num(fr, "FOLDER")
+    return (t, fo) if t and fo else None
+
+
+def sc_scope_nav(ctx):
+    """З карткою SD (≥2 папки з треками): SCOPE 0→1→0, TRACK у папці, NEXT/PREV по колу, FNEXT/FPREV, shuffle лише в папці."""
+    if ctx.base.get("sd") != "1":
+        return SKIP, "картки SD немає (MEDIA sd=0) — вставте картку з ≥2 папками з треками"
+    s0 = ctx.base["scope"]
+    try:
+        send(ctx, "SHUF,0")
+        send(ctx, "REP,2")  # цикл, щоб NEXT/PREV не впиралися в stop
+        send(ctx, "SCOPE,0")
+        settle(ctx, 0.5)
+        mark = ctx.rx.count()
+        send(ctx, "SRC,sd")
+        t0 = time.monotonic()
+        info = None
+        while time.monotonic() - t0 < 40.0:  # скан великої картки може тривати
+            time.sleep(1.0)
+            fr = ctx.rx.since(mark)
+            if any(f.name == "STATE" and f.args[:2] == ["sd", "idle"] for f in fr):
+                return FAIL, "SRC,sd → idle (картка порожня?): " + fmt(non_hb(fr))
+            if any(f.name == "STATE" and f.args[:2] in (["sd", "play"], ["sd", "stop"], ["sd", "pause"]) for f in fr):
+                info = sd_info(ctx)
+                break
+        if not info:
+            return FAIL, "SRC,sd не дійшов до play/stop за 40 с"
+        (n_all, total_all), (fname, fcnt) = info[0], info[1]
+        total_all, fcnt = int(total_all), int(fcnt)
+        # знайти папку з ≥2 треками, менш ніж увесь носій (потрібні ≥2 папки з треками)
+        if fcnt >= total_all:
+            return FAIL, "на картці одна папка з треками (FOLDER %s=%d з %d) — потрібні ≥2 папки" % (fname, fcnt, total_all)
+        if fcnt < 2:
+            for _ in range(12):
+                send(ctx, "FNEXT")
+                settle(ctx, 0.8)
+                info = sd_info(ctx)
+                if info and int(info[1][1]) >= 2:
+                    break
+            else:
+                return FAIL, "не знайдено папку з ≥2 треками (FNEXT ×12)"
+            (n_all, total_all), (fname, fcnt) = info[0], info[1]
+            total_all, fcnt = int(total_all), int(fcnt)
+        # 1) SCOPE 0→1: відлуння, одразу TRACK у папці
+        fr = cmd(ctx, "SCOPE,1")
+        ok, d = expect(fr[:2], [("SCOPE", ["1"]), ("TRACK", [None, None])])
+        if not ok:
+            return FAIL, "SCOPE,1 → очікувалось SCOPE,1 і одразу TRACK: " + fmt(fr)
+        n1, t1 = int(fr[1].args[0]), int(fr[1].args[1])
+        if t1 != fcnt or not 1 <= n1 <= t1:
+            return FAIL, "TRACK при scope=1: %d з %d, а у папці %s %d треків" % (n1, t1, fname, fcnt)
+        # 2) NEXT по колу в межах папки: fcnt кроків повертають на початок, TRACK — номер у папці, FOLDER не змінюється
+        cur = n1
+        for i in range(fcnt):
+            fr = cmd(ctx, "NEXT")
+            t = num(fr, "TRACK")
+            fo = num(fr, "FOLDER")
+            if not t or int(t[1]) != fcnt or fo and fo[0] != fname:
+                return FAIL, "NEXT #%d вийшов із папки або TRACK з іншим «всього», ніж у папці: %s" % (i + 1, fmt(fr))
+            exp = cur % fcnt + 1
+            if int(t[0]) != exp:
+                return FAIL, "NEXT #%d: TRACK %s, очікувалось %d (по колу в папці)" % (i + 1, t[0], exp)
+            cur = exp
+            settle(ctx, 0.3)
+        if cur != n1:
+            return FAIL, "після %d NEXT не повернулись на початок папки (%d ≠ %d)" % (fcnt, cur, n1)
+        # 3) PREV (позиція < 3 с → попередній у папці, по колу)
+        fr = cmd(ctx, "PREV")
+        t = num(fr, "TRACK")
+        exp = (n1 - 2) % fcnt + 1
+        if not t or int(t[0]) != exp or int(t[1]) != fcnt:
+            return FAIL, "PREV: очікувалось TRACK,%d,%d, отримано %s" % (exp, fcnt, fmt(fr))
+        settle(ctx, 0.3)
+        # 4) FNEXT/FPREV: перший трек іншої папки, набір = нова папка
+        fr = cmd(ctx, "FNEXT")
+        t, fo = num(fr, "TRACK"), num(fr, "FOLDER")
+        if not t or not fo or t[0] != "1" or t[1] != fo[1]:
+            return FAIL, "FNEXT: очікувалось TRACK,1,<треків папки> і FOLDER: " + fmt(fr)
+        f2, c2 = fo[0], int(fo[1])
+        if f2 == fname and total_all > fcnt:
+            return FAIL, "FNEXT лишив ту саму папку: " + fmt(fr)
+        settle(ctx, 0.5)
+        for i in range(c2 + 1):  # c2+1 кроків: перетнули б межу папки, якщо набір не нова папка
+            fr = cmd(ctx, "NEXT")
+            fo, t = num(fr, "FOLDER"), num(fr, "TRACK")
+            if (fo and fo[0] != f2) or not t or int(t[1]) != c2:
+                return FAIL, "після FNEXT набір не = нова папка (%s): %s" % (f2, fmt(fr))
+            settle(ctx, 0.3)
+        fr = cmd(ctx, "FPREV")
+        t, fo = num(fr, "TRACK"), num(fr, "FOLDER")
+        if not t or not fo or t[0] != "1" or fo[0] != fname:
+            return FAIL, "FPREV: очікувалось TRACK,1,.. у папці %s: %s" % (fname, fmt(fr))
+        settle(ctx, 0.5)
+        # 5) shuffle лише по папці: fcnt-1 NEXT відвідують усі інші треки папки рівно по разу
+        send(ctx, "SHUF,1")
+        settle(ctx, 0.6)
+        info = sd_info(ctx)
+        start = int(info[0][0])
+        seen = {start}
+        for i in range(fcnt - 1):
+            fr = cmd(ctx, "NEXT")
+            t, fo = num(fr, "TRACK"), num(fr, "FOLDER")
+            if not t or int(t[1]) != fcnt or (fo and fo[0] != fname):
+                return FAIL, "shuffle NEXT #%d вийшов із папки: %s" % (i + 1, fmt(fr))
+            if int(t[0]) in seen:
+                return FAIL, "shuffle NEXT #%d: повтор треку %s до закінчення кола (бачили %s)" % (i + 1, t[0], sorted(seen))
+            seen.add(int(t[0]))
+            settle(ctx, 0.3)
+        if seen != set(range(1, fcnt + 1)):
+            return FAIL, "shuffle не покрив папку: %s з %d" % (sorted(seen), fcnt)
+        # 6) SCOPE 1→0: відлуння і TRACK у всьому списку
+        fr = cmd(ctx, "SCOPE,0")
+        ok, d = expect(fr[:2], [("SCOPE", ["0"]), ("TRACK", [None, str(total_all)])])
+        if not ok:
+            return FAIL, "SCOPE,0: " + d
+        return PASS, "scope 0→1→0 на %d трек. носії, папка %s (%d): TRACK у папці, NEXT/PREV по колу, FNEXT/FPREV → %s (%d), shuffle без повторів у папці" % (
+            total_all, fname, fcnt, f2, c2)
+    finally:
+        for b in ("SHUF," + ctx.base["shuf"], "REP," + ctx.base["rep"], "SCOPE," + s0, "SRC,off"):
+            send(ctx, b)
+            settle(ctx, 0.3)
+        settle(ctx, 1.0)
+
+
 def sc_meta_escape(ctx):
     exp = ctx.args.expect_title
     if not exp:
@@ -764,13 +964,15 @@ SCENARIOS = [
     ("bt_pair_state", sc_bt_pair_state),
     ("bt_forget", sc_bt_forget),
     ("bt_pair", sc_bt_pair),
+    ("scope_autostart", sc_scope_autostart),
+    ("scope_nav", sc_scope_nav),
     ("meta_escape", sc_meta_escape),
     ("final", sc_final),
 ]
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="M5c4/M7a: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=4")
+    ap = argparse.ArgumentParser(description="M5c4/M7b: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=4")
     ap.add_argument("port", nargs="?", help="COM-порт USB-UART адаптера, напр. COM7")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--only", help="імена сценаріїв через кому (precond додається автоматично)")
@@ -836,5 +1038,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

@@ -87,9 +87,7 @@ void setup() {
   HeapPhase::printCaps("bt-started", "");
 #endif
   Diag::logTasks();
-#if AUTO_RESUME_SOURCE
-  g_sources.resumeLast();  // у режимі захисту ігнорується всередині
-#endif
+  g_sources.resumeLast();  // M7b: сама перевіряє AUTOSTART з NVS і режим захисту
 }
 
 void loop() {
@@ -118,7 +116,3 @@ void loop() {
   }
 #endif
 }
-
-
-
-

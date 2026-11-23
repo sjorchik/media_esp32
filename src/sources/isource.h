@@ -27,6 +27,7 @@ class ISource {
   virtual Res fprev() = 0;
   virtual void setRepeat(uint8_t mode) = 0;
   virtual void setShuffle(bool on) = 0;
+  virtual void setScope(bool folderOnly) {}  // M7b: 1 = навігація лише в папці поточного треку; для bt/заглушки без ефекту
   virtual SourceStatus status() const = 0;
   virtual void loop(uint32_t nowMs) = 0;  // викликається щоітерації app, коли джерело активне
   virtual void idleLoop(uint32_t) {}      // щоітерації, коли джерело НЕактивне (фонові події)
@@ -40,4 +41,3 @@ class ISource {
   virtual bool wantsFastLoop() const { return false; }
 #endif
 };
-

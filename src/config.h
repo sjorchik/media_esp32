@@ -22,10 +22,11 @@
 #define FW_VERSION "0.3.0"
 inline constexpr int kProtoVer = 4;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,)
 
+// ---- M7b: типові значення налаштувань, що зберігаються в NVS (set_v1, формат v2) ----
+inline constexpr uint8_t kScopeDefault = 0;      // SCOPE: 0 = навігація по всьому носію
+inline constexpr uint8_t kAutostartDefault = 1;  // AUTOSTART: 1 = після завантаження відновлювати останнє джерело (замінює AUTO_RESUME_SOURCE)
+
 // ---- Прапорці збірки ----
-#ifndef AUTO_RESUME_SOURCE
-#define AUTO_RESUME_SOURCE 0   // 1: після старту вмикати останнє джерело з NVS
-#endif
 #ifndef LOG_LEVEL
 #define LOG_LEVEL 3            // 1=E 2=W 3=I 4=D
 #endif
@@ -460,7 +461,3 @@ inline constexpr int kPrioDecoder = 5;   // нижче за audio (6), вище 
 
 // ---- Діагностика ----
 inline constexpr uint32_t kDiagPeriodMs = 60000;
-
-
-
-

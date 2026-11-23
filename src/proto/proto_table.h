@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Таблиця команд і подій контракту proto_ver=4. Змінювати лише разом із контрактом.
+// Таблиця команд і подій контракту proto_ver=4 (M7a + M7b). Змінювати лише разом із контрактом.
 namespace proto {
 
 enum class CmdId : uint8_t {
@@ -11,6 +11,8 @@ enum class CmdId : uint8_t {
   Lvl,       // M6b: виконується в роутері одразу (лише RAM), у чергу до app не потрапляє
   BtPair,    // M7a: вікно видимості (лише src=bt); іде в чергу до app
   BtForget,  // M7a: забути телефон і ключі звʼязку (будь-який стан); іде в чергу до app
+  Scope,     // M7b: 0 = увесь носій, 1 = лише папка поточного треку; будь-який state; іде в чергу до app
+  Autostart, // M7b: 0/1 — відновлення останнього джерела після старту; будь-який state; іде в чергу до app
   DbgMedia   // ВНУТРІШНЯ (не з контракту, немає в kCmds): імітація hot-plug з DBG
 };
 
@@ -34,6 +36,8 @@ inline constexpr CmdDef kCmds[] = {
   {"LVL",      2, 2, CmdId::Lvl},       // M6b: <bt|sd|usb>,<дБ -40..0>
   {"BTPAIR",   0, 0, CmdId::BtPair},    // M7a: без аргументів; зайві → ERR,bad_arg,BTPAIR
   {"BTFORGET", 0, 0, CmdId::BtForget},  // M7a: без аргументів; зайві → ERR,bad_arg,BTFORGET
+  {"SCOPE",    1, 1, CmdId::Scope},     // M7b: <0|1>; інакше ERR,bad_arg,SCOPE
+  {"AUTOSTART", 1, 1, CmdId::Autostart},  // M7b: <0|1>; інакше ERR,bad_arg,AUTOSTART
   {"LIST",     0, 8, CmdId::List},      // зарезервовано → ERR,not_implemented
   {"PLAYFILE", 0, 8, CmdId::PlayFile},  // зарезервовано → ERR,not_implemented
 };
@@ -49,6 +53,8 @@ inline constexpr const char* kReady  = "READY";
 inline constexpr const char* kState  = "STATE";
 inline constexpr const char* kMedia  = "MEDIA";
 inline constexpr const char* kBt     = "BT";
+inline constexpr const char* kScope  = "SCOPE";      // M7b: віддзеркалення при зміні і в повному стані
+inline constexpr const char* kAutostart = "AUTOSTART";  // M7b: те саме
 inline constexpr const char* kMeta   = "META";
 inline constexpr const char* kTrack  = "TRACK";
 inline constexpr const char* kFolder = "FOLDER";
@@ -70,4 +76,3 @@ inline constexpr const char* kBtFail        = "bt_fail";
 }  // namespace errc
 
 }  // namespace proto
-

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "config.h"
+#include "core/app.h"  // g_sources: автостарт
 #include "core/types.h"
 #include "storage/boot_guard_store.h"
 #include "storage/settings_store.h"
@@ -16,9 +17,9 @@ constexpr const char* TAG = "dbg";
 std::atomic<uint16_t> s_req{0};  // (Req << 8) | арг; 0 = немає запиту
 
 void showBoot() {
-  LOGI(TAG, "boot: причина=%s аварійний=%d лічильник=%u/%u захист=%d стабільно=%d AUTO_RESUME_SOURCE=%d аптайм=%u с",
+  LOGI(TAG, "boot: причина=%s аварійний=%d лічильник=%u/%u захист=%d стабільно=%d AUTOSTART=%d аптайм=%u с",
        BootGuard::reasonName(), BootGuard::wasCrash() ? 1 : 0, (unsigned)BootGuard::count(), (unsigned)kCrashLoopMax,
-       BootGuard::protect() ? 1 : 0, BootGuard::stableDone() ? 1 : 0, (int)AUTO_RESUME_SOURCE,
+       BootGuard::protect() ? 1 : 0, BootGuard::stableDone() ? 1 : 0, g_sources.autostart() ? 1 : 0,
        (unsigned)(millis() / 1000));
 }
 
@@ -27,8 +28,9 @@ void showSettings() {
   Settings::ParseErr why = Settings::ParseErr::Ok;
   switch (SettingsStore::load(r, &why)) {
     case SettingsStore::Load::Ok:
-      LOGI(TAG, "settings: set_v1 v%u last=%s(%u) shuf=%u rep=%u CRC ok", (unsigned)r.version, srcName((SrcId)r.lastSrc),
-           (unsigned)r.lastSrc, (unsigned)r.shuf, (unsigned)r.rep);
+      LOGI(TAG, "settings: set_v1 формат v%u last=%s(%u) shuf=%u rep=%u scope=%u autostart=%u CRC ok", (unsigned)r.version,
+           srcName((SrcId)r.lastSrc), (unsigned)r.lastSrc, (unsigned)r.shuf, (unsigned)r.rep, (unsigned)r.scope,
+           (unsigned)r.autostart);
       break;
     case SettingsStore::Load::None:
       LOGI(TAG, "settings: set_v1 запису немає (діють значення за замовчуванням)");

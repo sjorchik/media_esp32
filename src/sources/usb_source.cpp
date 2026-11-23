@@ -34,6 +34,7 @@ Res UsbSource::activate() {
   }
   p->begin();  // як при старті: історія shuffle, спільний декодер → читач USB, початковий poll носія
   p->setShuffle(shuf_);
+  p->setScope(scope_);
   p->setRepeat(rep_);
   impl_ = p;
   return p->activate();

@@ -140,14 +140,28 @@ void ShufNav::init(uint16_t* histBuf, uint16_t histCap, Shuffle::Rng rng) {
   hi_.init(histBuf, histCap);
   rng_ = rng;
   sh_.attach(nullptr, 0, rng);
-  total_ = 0;
+  perm_ = nullptr;
+  all_ = lo_ = n_ = 0;
   ended_ = false;  // режим on_ зберігається (SHUF міг прийти до begin)
 }
 
 void ShufNav::attach(uint16_t* perm, uint16_t total) {
   sh_.attach(perm, total, rng_);
   hi_.clear();
-  total_ = perm ? total : 0;
+  perm_ = perm;
+  all_ = perm ? total : 0;
+  lo_ = 0;
+  n_ = all_;
+  ended_ = false;
+}
+
+void ShufNav::setRange(uint16_t lo, uint16_t cnt) {
+  if (!perm_ || !all_) return;
+  if (cnt == 0 || lo >= all_) { lo = 0; cnt = all_; }
+  if ((uint32_t)lo + cnt > all_) cnt = (uint16_t)(all_ - lo);
+  lo_ = lo;
+  n_ = cnt;
+  sh_.attach(perm_, cnt, rng_);  // нове коло на наборі; історія hi_ лишається
   ended_ = false;
 }
 
@@ -161,20 +175,20 @@ bool ShufNav::setOn(bool on) {
 }
 
 void ShufNav::startAt(uint16_t cur) {
-  if (sh_.attached()) sh_.begin(cur);
+  if (sh_.attached()) sh_.begin(rel(cur));  // поза набором → повне перемішування без «зіграного»
 }
 
 uint16_t ShufNav::initialTrack() {
   if (!active()) return 0;
   uint16_t t = sh_.next(Shuffle::kNone);
-  return t == Shuffle::kNone ? 0 : t;
+  return t == Shuffle::kNone ? lo_ : toAbs(t);
 }
 
 Pick ShufNav::next(uint16_t cur) {
   ended_ = false;
   if (!active()) return Pick{nextIdx(cur), HAct::Push, 'N', false};
   if (hi_.hasFwd()) return Pick{hi_.peekFwd(), HAct::Fwd, 'h', false};  // після PREV — вперед по історії
-  return Pick{sh_.next(cur), HAct::Push, 'S', false};
+  return Pick{toAbs(sh_.next(rel(cur))), HAct::Push, 'S', false};
 }
 
 Pick ShufNav::prev(uint16_t cur, bool restart) {
@@ -185,25 +199,25 @@ Pick ShufNav::prev(uint16_t cur, bool restart) {
     return Pick{hi_.current(), HAct::None, 'H', false};
   if (hi_.hasBack()) return Pick{hi_.peekBack(), HAct::Back, 'H', false};
   uint16_t to = prevIdx(cur);  // історія порожня (або вичерпана): попередній за каталогом
-  sh_.jump(to);
+  sh_.jump(rel(to));
   return Pick{to, HAct::Push, 'P', false};
 }
 
 Pick ShufNav::jump(uint16_t to, char why) {
   ended_ = false;
-  if (active()) sh_.jump(to);
+  if (active()) sh_.jump(rel(to));  // поза набором (FNEXT/FPREV) → false, пул перебудує fit після старту
   return Pick{to, HAct::Push, why, false};
 }
 
 Pick ShufNav::play(uint16_t cur) {
   bool fresh = ended_;
   ended_ = false;
-  if (active() && fresh) return Pick{sh_.next(cur), HAct::Push, 'p', false};  // нове коло, перший ≠ cur
+  if (active() && fresh) return Pick{toAbs(sh_.next(rel(cur))), HAct::Push, 'p', false};  // нове коло, перший ≠ cur
   return Pick{cur, HAct::Push, 'p', false};
 }
 
 Pick ShufNav::skip(uint16_t cur) {
-  if (active()) return Pick{sh_.next(cur), HAct::Push, 'x', false};
+  if (active()) return Pick{toAbs(sh_.next(rel(cur))), HAct::Push, 'x', false};
   return Pick{nextIdx(cur), HAct::Push, 'x', false};
 }
 
@@ -215,10 +229,11 @@ Pick ShufNav::end(uint16_t cur, uint8_t rep) {
       ended_ = true;
       return Pick{cur, HAct::None, 'z', true};
     }
-    return Pick{sh_.next(cur), HAct::Push, 'e', false};
+    return Pick{toAbs(sh_.next(rel(cur))), HAct::Push, 'e', false};
   }
-  if (rep == 2 || (uint32_t)cur + 1 < total_) return Pick{nextIdx(cur), HAct::Push, 'e', false};
-  return Pick{0, HAct::None, 'z', true};  // кінець списку: stop, поточний = перший
+  const uint16_t r = rel(cur);
+  if (rep == 2 || (r != Shuffle::kNone && (uint32_t)r + 1 < n_)) return Pick{nextIdx(cur), HAct::Push, 'e', false};
+  return Pick{lo_, HAct::None, 'z', true};  // кінець набору: stop, поточний = перший набору
 }
 
 void ShufNav::commit(HAct a, uint16_t t) {

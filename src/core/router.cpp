@@ -98,6 +98,13 @@ void Router::dispatch(char* body, Origin o) {
       if (!parseInt(m.args[0], v) || v < 0 || v > 2) { Events::err(proto::errc::kBadArg, d->name); return; }
       c.arg = (int16_t)v;
       break;
+    case CmdId::Scope:      // M7b: будь-який state і src=off; результат — подією SCOPE
+    case CmdId::Autostart: {  // M7b: те саме для AUTOSTART
+      uint8_t f = 0;
+      if (!proto::parseFlag01(m.args[0], f)) { Events::err(proto::errc::kBadArg, d->name); return; }
+      c.arg = f;
+      break;
+    }
     case CmdId::Lvl:  // M6b: будь-який state і src=off; значення лише в RAM, підтверджень і подій немає
       // Без черги до app: level::setDb() — атомарний байт слота, безпечно з link_rx/console (як DBG,lvl).
       if (!proto::applyLvl(m)) Events::err(proto::errc::kBadArg, d->name);

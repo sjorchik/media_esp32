@@ -34,6 +34,10 @@ class UsbSource final : public ISource {
     shuf_ = on;
     if (impl_) impl_->setShuffle(on);
   }
+  void setScope(bool folderOnly) override {  // M7b: значення живе в обгортці, бо impl_ існує лише поки джерело активне
+    scope_ = folderOnly;
+    if (impl_) impl_->setScope(folderOnly);
+  }
   SourceStatus status() const override { return impl_ ? impl_->status() : SourceStatus{PlayState::Idle, 0, 0}; }
   void loop(uint32_t nowMs) override {
     if (impl_) impl_->loop(nowMs);
@@ -58,6 +62,7 @@ class UsbSource final : public ISource {
   Mp3Player& dec_;
   SdSource* impl_ = nullptr;  // heap: від activate() до deactivate()
   bool shuf_ = false;
+  bool scope_ = false;  // M7b
   uint8_t rep_ = 0;
 };
 

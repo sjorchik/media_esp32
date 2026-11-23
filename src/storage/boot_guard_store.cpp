@@ -48,7 +48,7 @@ void BootGuard::init() {
   if (s_prot) {
     ResumeStore::erase(ResumeStore::Src::Sd);
     ResumeStore::erase(ResumeStore::Src::Usb);
-    LOGW(TAG, "РЕЖИМ ЗАХИСТУ: %u аварій підряд — резюме пропущено, rsm_sd/rsm_usb стерто, AUTO_RESUME_SOURCE ігнорується",
+    LOGW(TAG, "РЕЖИМ ЗАХИСТУ: %u аварій підряд — резюме пропущено, rsm_sd/rsm_usb стерто, автостарт ігнорується",
          (unsigned)d.count);
   }
 }

@@ -416,7 +416,8 @@ static void test_cmd_table_matches_contract() {
   const E want[] = {{"HELLO", 1, 1}, {"GET", 0, 0},   {"SRC", 1, 1},   {"PLAY", 0, 0}, {"PAUSE", 0, 0},
                     {"TOGGLE", 0, 0}, {"STOP", 0, 0}, {"NEXT", 0, 0},  {"PREV", 0, 0}, {"FNEXT", 0, 0},
                     {"FPREV", 0, 0},  {"SHUF", 1, 1}, {"REP", 1, 1},   {"HB", 1, 1},
-                    {"LVL", 2, 2},    {"BTPAIR", 0, 0}, {"BTFORGET", 0, 0}};  // M7a: контракт v4
+                    {"LVL", 2, 2},    {"BTPAIR", 0, 0}, {"BTFORGET", 0, 0},
+                    {"SCOPE", 1, 1},  {"AUTOSTART", 1, 1}};  // M7a + M7b: контракт v4
   for (const E& e : want) {
     const CmdDef* d = findCmd(e.n);
     TEST_ASSERT_NOT_NULL(d);
@@ -461,6 +462,13 @@ static void test_arity_model() {
   TEST_ASSERT_FALSE(arityOk("BTPAIR,"));   // порожній аргумент теж аргумент
   TEST_ASSERT_FALSE(arityOk("BTFORGET,x"));
   TEST_ASSERT_FALSE(arityOk("btpair"));    // регістр значущий
+  TEST_ASSERT_TRUE(arityOk("SCOPE,1"));    // M7b
+  TEST_ASSERT_TRUE(arityOk("AUTOSTART,0"));
+  TEST_ASSERT_FALSE(arityOk("SCOPE"));
+  TEST_ASSERT_FALSE(arityOk("SCOPE,1,0"));
+  TEST_ASSERT_FALSE(arityOk("AUTOSTART"));
+  TEST_ASSERT_FALSE(arityOk("AUTOSTART,1,1"));
+  TEST_ASSERT_FALSE(arityOk("scope,1"));   // регістр значущий
 }
 
 static void test_errc_codes_match_contract() {
@@ -658,7 +666,7 @@ enum class Out : uint8_t { Unknown, BadArg, Ok };
 
 // Модель розбору роутера для команд без спеціальних аргументів: що саме він зробив би з тілом кадру.
 // detail — те, що потрапило б у ERR (<NAME>); id — CmdId команди, що йде в чергу до app.
-static Out routeOutcome(const char* body, char* detail, size_t cap, CmdId& id) {
+static Out routeOutcome(const char* body, char* detail, size_t cap, CmdId& id, int* argOut = nullptr) {
   char tmp[160];
   strncpy(tmp, body, sizeof tmp - 1);
   tmp[sizeof tmp - 1] = 0;
@@ -675,6 +683,11 @@ static Out routeOutcome(const char* body, char* detail, size_t cap, CmdId& id) {
   detail[cap - 1] = 0;
   id = d->id;
   if (m.tooMany || m.argc < d->minArgs || m.argc > d->maxArgs) return Out::BadArg;  // ERR,bad_arg,<NAME>
+  if (d->id == CmdId::Scope || d->id == CmdId::Autostart) {  // M7b: як router.cpp — аргумент лише 0|1
+    uint8_t f = 0;
+    if (!parseFlag01(m.args[0], f)) return Out::BadArg;
+    if (argOut) *argOut = f;
+  }
   return Out::Ok;
 }
 
@@ -733,8 +746,6 @@ static void test_bt_cmd_bad_arg_and_unknown() {
   TEST_ASSERT_TRUE(routeOutcome("btpair", det, sizeof det, id) == Out::Unknown);
   TEST_ASSERT_EQUAL_STRING("btpair", det);  // ERR,unknown_cmd,btpair
   TEST_ASSERT_TRUE(routeOutcome("BTSCAN", det, sizeof det, id) == Out::Unknown);
-  TEST_ASSERT_TRUE(routeOutcome("SCOPE,x", det, sizeof det, id) == Out::Unknown);      // M7b: ще не в контракті
-  TEST_ASSERT_TRUE(routeOutcome("AUTOSTART,1", det, sizeof det, id) == Out::Unknown);  // M7b
   // ERR-кадри, які відправив би роутер/SourceManager
   char buf[256];
   Arg e1[] = {Arg::S(errc::kBadState), Arg::T("BTPAIR")};
@@ -767,13 +778,104 @@ static void test_hello_3_is_foreign_in_v4() {
   TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::Full);
 }
 
-static void test_v4_does_not_add_m7b_commands() {
-  TEST_ASSERT_NULL(findCmd("SCOPE"));      // SCOPE/AUTOSTART — завдання M7b
-  TEST_ASSERT_NULL(findCmd("AUTOSTART"));
+static void test_v4_has_m7b_commands() {
+  TEST_ASSERT_NOT_NULL(findCmd("SCOPE"));  // M7b: контракт v4, частина 2
+  TEST_ASSERT_NOT_NULL(findCmd("AUTOSTART"));
   TEST_ASSERT_NOT_NULL(findCmd("BTPAIR"));
   TEST_ASSERT_NOT_NULL(findCmd("BTFORGET"));
+  TEST_ASSERT_EQUAL_INT(4, kProtoVer);  // proto_ver лишається 4
+  TEST_ASSERT_TRUE(findCmd("SCOPE")->id == CmdId::Scope);
+  TEST_ASSERT_TRUE(findCmd("AUTOSTART")->id == CmdId::Autostart);
+  TEST_ASSERT_EQUAL_STRING("SCOPE", cmdName(CmdId::Scope));
+  TEST_ASSERT_EQUAL_STRING("AUTOSTART", cmdName(CmdId::Autostart));
 }
 
+// ---------------- M7b: SCOPE, AUTOSTART ----------------
+
+static void test_scope_autostart_frame_examples() {  // приклади з контракту (суми пораховано окремо й звірено)
+  struct E { const char* frame; const char* body; };
+  const E ex[] = {{"$SCOPE,1*57\n", "SCOPE,1"}, {"$AUTOSTART,0*53\n", "AUTOSTART,0"}};
+  for (const E& e : ex) {
+    Sink s;
+    FrameParser p(cb, &s);
+    feedStr(p, e.frame);
+    TEST_ASSERT_EQUAL_INT(1, s.n);
+    TEST_ASSERT_EQUAL_STRING(e.body, s.last);
+    TEST_ASSERT_EQUAL_HEX8(xorSum(e.body, strlen(e.body)), xorSum(s.last, strlen(s.last)));
+  }
+  char buf[256];  // encodeFrame вимагає буфер ≥ kMaxFrame+1
+  Arg a1[] = {Arg::N(1)};  // подія SCOPE,1 — як Events::scope(true)
+  encodeFrame(buf, sizeof buf, ev::kScope, a1, 1);
+  TEST_ASSERT_EQUAL_STRING("$SCOPE,1*57\n", buf);
+  Arg a0[] = {Arg::N(0)};  // подія AUTOSTART,0 — як Events::autostart(false)
+  encodeFrame(buf, sizeof buf, ev::kAutostart, a0, 1);
+  TEST_ASSERT_EQUAL_STRING("$AUTOSTART,0*53\n", buf);
+  Arg b0[] = {Arg::N(0)};
+  encodeFrame(buf, sizeof buf, ev::kScope, b0, 1);
+  TEST_ASSERT_EQUAL_STRING("$SCOPE,0*56\n", buf);
+  Arg b1[] = {Arg::N(1)};
+  encodeFrame(buf, sizeof buf, ev::kAutostart, b1, 1);
+  TEST_ASSERT_EQUAL_STRING("$AUTOSTART,1*52\n", buf);
+  Arg t[] = {Arg::N(2), Arg::N(5)};  // TRACK при SCOPE=1: номер у папці, треків у папці
+  encodeFrame(buf, sizeof buf, ev::kTrack, t, 2);
+  TEST_ASSERT_EQUAL_STRING("$TRACK,2,5*48\n", buf);
+}
+
+static void test_scope_autostart_routing() {
+  char det[32];
+  CmdId id = CmdId::Hb;
+  int arg = -1;
+  TEST_ASSERT_TRUE(routeOutcome("SCOPE,1", det, sizeof det, id, &arg) == Out::Ok);
+  TEST_ASSERT_TRUE(id == CmdId::Scope);
+  TEST_ASSERT_EQUAL_INT(1, arg);
+  TEST_ASSERT_TRUE(routeOutcome("SCOPE,0", det, sizeof det, id, &arg) == Out::Ok);
+  TEST_ASSERT_EQUAL_INT(0, arg);
+  TEST_ASSERT_TRUE(routeOutcome("AUTOSTART,1", det, sizeof det, id, &arg) == Out::Ok);
+  TEST_ASSERT_TRUE(id == CmdId::Autostart);
+  TEST_ASSERT_EQUAL_INT(1, arg);
+  TEST_ASSERT_TRUE(routeOutcome("AUTOSTART,0", det, sizeof det, id, &arg) == Out::Ok);
+  TEST_ASSERT_EQUAL_INT(0, arg);
+}
+
+static void test_scope_autostart_bad_arg() {
+  char det[32];
+  CmdId id = CmdId::Hb;
+  const char* bad[] = {"SCOPE,2", "SCOPE,x", "SCOPE,", "SCOPE,-1", "SCOPE,1.0", "SCOPE,on", "SCOPE", "SCOPE,1,0", "SCOPE,1,2,3,4,5,6,7,8,9"};
+  for (const char* b : bad) {
+    TEST_ASSERT_TRUE(routeOutcome(b, det, sizeof det, id) == Out::BadArg);
+    TEST_ASSERT_EQUAL_STRING("SCOPE", det);  // ERR,bad_arg,SCOPE
+  }
+  const char* bad2[] = {"AUTOSTART,2", "AUTOSTART,x", "AUTOSTART,", "AUTOSTART,-1", "AUTOSTART", "AUTOSTART,1,1", "AUTOSTART,255"};
+  for (const char* b : bad2) {
+    TEST_ASSERT_TRUE(routeOutcome(b, det, sizeof det, id) == Out::BadArg);
+    TEST_ASSERT_EQUAL_STRING("AUTOSTART", det);  // ERR,bad_arg,AUTOSTART
+  }
+  TEST_ASSERT_TRUE(routeOutcome("scope,1", det, sizeof det, id) == Out::Unknown);  // регістр значущий
+  char buf[256];
+  Arg e1[] = {Arg::S(errc::kBadArg), Arg::T("SCOPE")};
+  encodeFrame(buf, sizeof buf, "ERR", e1, 2);
+  TEST_ASSERT_EQUAL_STRING("$ERR,bad_arg,SCOPE*43\n", buf);
+  Arg e2[] = {Arg::S(errc::kBadArg), Arg::T("AUTOSTART")};
+  encodeFrame(buf, sizeof buf, "ERR", e2, 2);
+  TEST_ASSERT_EQUAL_STRING("$ERR,bad_arg,AUTOSTART*46\n", buf);
+}
+
+static void test_parse_flag01() {
+  uint8_t v = 9;
+  TEST_ASSERT_TRUE(parseFlag01("0", v));
+  TEST_ASSERT_EQUAL_UINT8(0, v);
+  TEST_ASSERT_TRUE(parseFlag01("1", v));
+  TEST_ASSERT_EQUAL_UINT8(1, v);
+  v = 9;
+  TEST_ASSERT_FALSE(parseFlag01("2", v));
+  TEST_ASSERT_FALSE(parseFlag01("", v));
+  TEST_ASSERT_FALSE(parseFlag01(nullptr, v));
+  TEST_ASSERT_FALSE(parseFlag01("-1", v));
+  TEST_ASSERT_FALSE(parseFlag01("1x", v));
+  TEST_ASSERT_FALSE(parseFlag01(" 1", v));
+  TEST_ASSERT_FALSE(parseFlag01("100001", v));
+  TEST_ASSERT_EQUAL_UINT8(9, v);  // при відмові значення не змінюється
+}
 
 int main(int, char**) {
   UNITY_BEGIN();
@@ -817,7 +919,10 @@ int main(int, char**) {
   RUN_TEST(test_bt_cmd_routing);
   RUN_TEST(test_bt_cmd_bad_arg_and_unknown);
   RUN_TEST(test_hello_3_is_foreign_in_v4);
-  RUN_TEST(test_v4_does_not_add_m7b_commands);
+  RUN_TEST(test_v4_has_m7b_commands);
+  RUN_TEST(test_scope_autostart_frame_examples);
+  RUN_TEST(test_scope_autostart_routing);
+  RUN_TEST(test_scope_autostart_bad_arg);
+  RUN_TEST(test_parse_flag01);
   return UNITY_END();
 }
-

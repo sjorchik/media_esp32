@@ -46,7 +46,7 @@
 - `esp32dev_usb` — стенд CH376S: успадковує `esp32dev_test` і додає `-DENABLE_USB_CH376=1` та `-DUSE_BLOCK_DEVICE_INTERFACE=1` (M4b3: власний блочний пристрій для SdFat). Не для релізу.
 - `esp32dev_usb_poll` — M4c2: запасний режим присутності (`-DUSB_PRESENCE_MODE=2`: опитування чіпа раз на 3 с замість INT#). Лише якщо експеримент паркування (`hwcheck_M4c2.md`) не пройшов. Не для релізу.
 - `esp32dev_usb1m` — M4b4: стенд вимірів на резервній швидкості 1 Мбод (`-DUSB_FORCE_BAUD_REF=1`: після еталона 2 Мбод не пробуються). Не для релізу.
-- `native` — юніт-тести (`pio test -e native`). Збирає `proto/frame`, `proto/cmd_args`, `media/id3`, `media/shuffle`, `storage/resume_record`, `storage/settings_record`, `storage/boot_guard`, `usb/ch376`, `usb/ch376_fs`, `usb/ch376_file_reader`, `usb/ch376_disk`, `usb/disk_probe`, `usb/ch376_blockdev`, `usb/usb_volume_core`, `usb/usb_bringup`, `usb/usb_presence_core`, `media/playlist`, `media/scanner`, `sources/bt_pair_core` (M7a: `test_bt_pair` — вікно пари й лічильник автозабування; `test_proto` — розбір `BTPAIR`/`BTFORGET`, `HELLO,3` як чужа версія) (тести M4b4: `test_usb_src`; M4c2: `test_usb_m4c2` — bring-up і відкриття по кроках, автомат присутності).
+- `native` — юніт-тести (`pio test -e native`). Збирає `proto/frame`, `proto/cmd_args`, `media/id3`, `media/shuffle`, `media/scope`, `storage/resume_record`, `storage/settings_record`, `storage/boot_guard`, `usb/ch376`, `usb/ch376_fs`, `usb/ch376_file_reader`, `usb/ch376_disk`, `usb/disk_probe`, `usb/ch376_blockdev`, `usb/usb_volume_core`, `usb/usb_bringup`, `usb/usb_presence_core`, `media/playlist`, `media/scanner`, `media/scope`, `sources/autostart_core` (M7b: `test_scope` — навігація й shuffle по папці; `test_autostart` — логіка автостарту; `test_settings` — формат v2 і міграція v1; `test_proto` — `SCOPE`/`AUTOSTART`), `sources/bt_pair_core` (M7a: `test_bt_pair` — вікно пари й лічильник автозабування; `test_proto` — розбір `BTPAIR`/`BTFORGET`, `HELLO,3` як чужа версія) (тести M4b4: `test_usb_src`; M4c2: `test_usb_m4c2` — bring-up і відкриття по кроках, автомат присутності).
 
 Команди (COM-порт підставити свій):
 
@@ -65,7 +65,6 @@ pio test -e native
 | `DAC_MUTE_ACTIVE_HIGH` | 0 (у `esp32dev` задано 1) | 0 = PCM5102 (XSMT: HIGH = звук); 1 = UDA1334A (MUTE: HIGH = мʼют) |
 | `HAVE_DAC` | 1 | Лише для логу: 0 → «DAC відсутній» |
 | `LOG_LEVEL` | 3 | 1=E 2=W 3=I 4=D |
-| `AUTO_RESUME_SOURCE` | 0 | 1: після старту вмикати останнє джерело |
 | `USB_PRESENCE_MODE` | 1 | M4c2 (лише з `ENABLE_USB_CH376=1`): 1 — паркування чіпа + INT#; 2 — опитування раз на 3 с (запасний); 0 — присутність лише від `open()` |
 | `ENABLE_USB_CH376` | 0 | 1: драйвер CH376S, файловий шар і `DBG,usb*` (M4a, M4b1) |
 | `SD_CD_ACTIVE_LOW` | 1 | Полярність card-detect |
@@ -112,14 +111,16 @@ SdFat не потокобезпечний: усі виклики серіалі�
 
 Кадр: `$BODY*XX\n`, XOR-сума двома hex-цифрами, LF. Максимум 255 Б. Повний опис, команди, події, семантика і приклади: [docs/UART_CONTRACT.md](docs/UART_CONTRACT.md). Будь-яка зміна контракту — нова `proto_ver` і одночасне оновлення обох сторін.
 
-**proto_ver = 4 (M7a).** Історія: v1 → v2 — додано `EQ` і `LVL`; v2 → v3 — видалено `EQ`; v3 → v4 — `BTPAIR`, `BTFORGET`, подія `BT,pairing,`, автозабування. Константа `kProtoVer` лише в `src/config.h`. `SCOPE` і `AUTOSTART` додаються у v4 наступним завданням M7b (зараз їх немає: `ERR,unknown_cmd`).
+**proto_ver = 4 (M7a + M7b).** Історія: v1 → v2 — додано `EQ` і `LVL`; v2 → v3 — видалено `EQ`; v3 → v4 — `BTPAIR`, `BTFORGET`, подія `BT,pairing,`, автозабування, `SCOPE`, `AUTOSTART`. Константа `kProtoVer` лише в `src/config.h`.
 
-- Після `HELLO,4`: `READY` і повний стан, далі S3 шле `SHUF`, `REP`, потім три `LVL`. `HELLO` з іншою версією (зокрема `HELLO,1`, `HELLO,2` і `HELLO,3`) — лише `READY` (у ньому proto = 4), без стану й `ERR`.
+- Після `HELLO,4`: `READY` і повний стан, далі S3 шле `SHUF`, `REP`, `SCOPE`, `AUTOSTART`, потім три `LVL`. Повний стан (`GET`, відповідь на `HELLO`): `STATE`, `MEDIA`, `BT`, `SCOPE`, `AUTOSTART`, далі `TRACK`, `FOLDER`, `META`, `TIME`. `HELLO` з іншою версією (зокрема `HELLO,1`, `HELLO,2` і `HELLO,3`) — лише `READY` (у ньому proto = 4), без стану й `ERR`.
 - `LVL,<bt|sd|usb>,<дБ>` — цифрове послаблення виходу слота, ціле −40…0; діє, коли це джерело активне.
 - Приймається в будь-якому `state` і при `src=off`, без підтверджень і подій; у `STATE`/`GET` нічого не додається. Некоректна → `ERR,bad_arg,LVL`, нічого не застосовується.
 - `EQ,…` (будь-які аргументи) → `ERR,unknown_cmd,EQ`: команди більше немає.
 - Значення лише в RAM (NVS не пишемо): після перезавантаження 0 дБ, поки S3 не надішле їх знову.
 - Виконує роутер у задачі `link_rx`/`console` (без черги до `app`): `level::setDb` атомарний, як і в `DBG,lvl`. Консоль UART0 приймає той самий рядок: `LVL,sd,-20`; застосоване показує `DBG,lvl`.
+- **`SCOPE,<0|1>`** (M7b): 0 — навігація по всьому носію, 1 — лише в папці поточного треку (sd/usb; для bt зберігається й віддзеркалюється, на відтворення не впливає). Будь-який `state` і `src=off`, поточний трек не переривається; у `scan` лише зберігається. Некоректний аргумент → `ERR,bad_arg,SCOPE`. Подія `SCOPE,<0|1>` при зміні й у повному стані; при `SCOPE=1` `TRACK,<номер у папці з 1>,<треків у папці>`, при зміні на активному sd/usb новий `TRACK` одразу після відлуння. `NEXT`/`PREV` циклічні в папці, `REP=2` — цикл папки, `REP=0` після останнього треку папки `stop`, shuffle — лише по папці (Fisher-Yates без повторів, пул перебудовується без переривання треку, історія `PREV` лишається), `FNEXT`/`FPREV` — перший трек іншої папки і набір = нова папка. Треки папки в плейлисті суцільні (скан додає файли каталогу до його підкаталогів), тому додаткової памʼяті немає: `media/scope.*`, діапазон у `ShufNav`. Зберігається в NVS, типово 0.
+- **`AUTOSTART,<0|1>`** (M7b): 1 — після завантаження модуль сам відновлює останнє джерело й трек, 0 — старт із `src=off`. Будь-який `state`; некоректний → `ERR,bad_arg,AUTOSTART`; подія `AUTOSTART,<0|1>`. Зберігається в NVS, типово 1 (замінює compile-time прапорець `AUTO_RESUME_SOURCE`). Умови: `boot_guard` не в режимі захисту, останнє джерело ∈ {bt, sd, usb}; немає носія або USB не відкрився → `src=off` без `ERR` (лише лог; на час спроби `ERR,no_media` приглушується). Логіка рішення — `sources/autostart_core.*`.
 - **`BTPAIR`** (без аргументів; зайві → `ERR,bad_arg,BTPAIR`). Лише при `src=bt`, інакше `ERR,bad_state,BTPAIR` (так само, якщо телефон уже підключено). Відкриває вікно видимості `kPairWindowMs` (120 с) тим самим кодом, що й `DBG,bt,pair`; подія `BT,pairing,` один раз при відкритті, повторний `BTPAIR` лише перезапускає таймер. Вікно закривається підключенням, таймером або виходом із `src=bt`; без підключення — одна `BT,disconnected,`.
 - **`BTFORGET`** (без аргументів; зайві → `ERR,bad_arg,BTFORGET`). У будь-якому стані: розрив (якщо є), стирання збереженого телефона й ключів звʼязку (як `DBG,bt,forget`), далі `BT,disconnected,`. При `src≠bt` запис телефона очищується одразу, ключі стираються перед наступним `SRC,bt` (до того, як модуль стане connectable): прапорець NVS `bt_forget` (u8, запис через `NvsStore` → `NvsGate`), переживає перезавантаження.
 - **Автозабування:** `kBtAuthFailForget` (2) поспіль `authentication failed, status:9` під час реконекту, ініційованого модулем, до збереженого пристрою → як `BTFORGET`, а при `src=bt` ще й `BT,pairing,`. Інші невдачі реконекту лічильник не чіпають; скидання — підключення, забування, `SRC,bt`. `status:9` ловиться перевизначенням віртуального `app_gap_callback` у підкласі `A2dpSink` (власний GAP-колбек не реєструється); чиста логіка лічильника й таймера вікна — `src/sources/bt_pair_core.*`.
@@ -136,7 +137,7 @@ SdFat не потокобезпечний: усі виклики серіалі�
 - **Резюме:** окремо для SD і USB: шлях + зсув, блоби `rsm_sd` / `rsm_usb`. Запис раз на 10 с (`kResumeSaveMs`), лише якщо зсув змінився ≥ 128 Б. Зсув ближче 4096 Б до кінця ігнорується.
 - **NVS**, простір `media`:
   - `rsm_sd`, `rsm_usb` — резюме треку.
-  - `set_v1` — налаштування (`last_src`, `shuf`, `rep`), блоб 10 Б з CRC32.
+  - `set_v1` — налаштування (`last_src`, `shuf`, `rep`, `scope`, `autostart`), блоб формату v2, 12 Б з CRC32; старий блоб v1 (10 Б) читається з типовими `scope=0`, `autostart=1` (SHUF/REP зберігаються) і при старті переписується у v2.
   - `boot_crash` — u8, лічильник аварійних перезапусків.
   - `bt_forget` — u8 (M7a): 1 = ключі звʼязку ще треба стерти перед наступним `SRC,bt` (`BTFORGET` при `src≠bt`).
   - `last_src` — застарілий u8 попередньої версії. Стирається одноразово при старті (M5c6), запису не робиться.
@@ -175,7 +176,7 @@ SdFat не потокобезпечний: усі виклики серіалі�
 | `DBG,boot[,clear]` | Причина перезапуску, лічильник аварій, режим захисту / скинути лічильник |
 | `DBG,boot,crash` | **[test]** `abort()` для перевірки захисту |
 | `DBG,boot,set,<0..255>` | **[test]** Виставити лічильник аварій |
-| `DBG,settings[,clear]` | Збережені `last_src`/`shuf`/`rep` з CRC / стерти `set_v1` |
+| `DBG,settings[,clear]` | Збережені `last_src`/`shuf`/`rep`/`scope`/`autostart` з CRC / стерти `set_v1` |
 | `DBG,link[,reset]` | Втрати черг, злиті TIME, час відправки кадру |
 | `DBG,console[,reset]` | Заповнення RX UART0 (cap/peak/high), рядки ok/long |
 | `DBG,aout` | Стан AudioOut (мʼют, лічильники, власник мʼютекса), задача mp3 |
@@ -302,4 +303,3 @@ SdFat не потокобезпечний: усі виклики серіалі�
 - `SRC,usb` при фоновому `unsupported`: перше відкриття повне (з самоперевіркою); вердикт кешується до наступного вставлення/виймання.
 - `DBG,heap,caps[,мітка]` (збірки з USB): heap_caps 8BIT/INTERNAL; у логу з'являються рядки «новий min_free … остання фаза …».
 - Прибрано: `UsbMediaPolicy`, `USB_SCAN_STAGE` (кроки 1–5, env `esp32dev_usb_s1..s4`), режим одного проходу Scanner, `ioLock/ioUnlock`.
-

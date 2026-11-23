@@ -8,7 +8,7 @@ namespace {
 constexpr const char* TAG = "set";
 constexpr const char* kKey = "set_v1";
 
-uint8_t s_buf[Settings::kBlobSize];  // єдиний статичний буфер блоба (10 Б); лише loopTask
+uint8_t s_buf[Settings::kBlobSize];  // єдиний статичний буфер блоба (12 Б); лише loopTask
 uint32_t s_crc = 0;                  // CRC блоба, що лежить у NVS (запис або читання)
 bool s_have = false;
 
@@ -40,11 +40,11 @@ SettingsStore::Load SettingsStore::load(Settings::Record& r, Settings::ParseErr*
   return Load::Ok;
 }
 
-bool SettingsStore::save(uint8_t lastSrc, uint8_t shuf, uint8_t rep) {
-  size_t n = Settings::serialize(lastSrc, shuf, rep, s_buf, sizeof s_buf);
+bool SettingsStore::save(uint8_t lastSrc, uint8_t shuf, uint8_t rep, uint8_t scope, uint8_t autostart) {
+  size_t n = Settings::serialize(lastSrc, shuf, rep, scope, autostart, s_buf, sizeof s_buf);
   if (!n) {
-    LOGW(TAG, "%s: значення поза діапазоном (src=%u shuf=%u rep=%u) — не зберігається", kKey, (unsigned)lastSrc,
-         (unsigned)shuf, (unsigned)rep);
+    LOGW(TAG, "%s: значення поза діапазоном (src=%u shuf=%u rep=%u scope=%u autostart=%u) — не зберігається", kKey,
+         (unsigned)lastSrc, (unsigned)shuf, (unsigned)rep, (unsigned)scope, (unsigned)autostart);
     return false;
   }
   uint32_t crc = blobCrc(s_buf, n);

@@ -4,7 +4,7 @@
 // Захист від петлі аварій (M5b2) поверх NvsStore: ключ boot_crash (u8, підряд аварійних перезапусків).
 // init() і tick() — лише з loopTask. Помилка NVS лише логується.
 // Режим захисту (лічильник ≥ kCrashLoopMax на старті): ResumeStore::load повертає «нема», rsm_sd/rsm_usb стерто,
-// AUTO_RESUME_SOURCE ігнорується. Діє до наступного перезапуску.
+// автостарт (AUTOSTART) ігнорується. Діє до наступного перезапуску.
 namespace BootGuard {
 
 void init();                    // рано, одразу після NvsStore::begin() і до відновлення резюме

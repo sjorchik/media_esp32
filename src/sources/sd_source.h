@@ -45,6 +45,7 @@ class SdSource : public ISource {
   Res fprev() override { return nav(Nav::FPrev); }
   void setRepeat(uint8_t mode) override { rep_ = mode <= 2 ? mode : 0; }  // застосовується одразу (читає onTrackEnd)
   void setShuffle(bool on) override;                                       // SHUF: звук не переривається
+  void setScope(bool folderOnly) override;                                 // M7b: SCOPE; поточний трек не переривається
   SourceStatus status() const override;
   void loop(uint32_t nowMs) override;
   void idleLoop(uint32_t nowMs) override { service(nowMs); }
@@ -123,6 +124,8 @@ class SdSource : public ISource {
   void note(char why, uint16_t to);        // запис в історію переходів
   // події
   void sendTime();                         // TIME за status()
+  bool fitScope();                         // M7b: набір навігації = увесь носій / папка cur_; true, якщо набір змінився
+  void emitTrackNo();                      // M7b: TRACK з урахуванням SCOPE
   void emitTrackInfo(int32_t timeS = -1);  // TRACK, FOLDER, META, TIME (timeS ≥ 0 — показати збережену позицію замість 0)
   void emitFolder();
   void emitMeta();
@@ -156,6 +159,7 @@ class SdSource : public ISource {
   uint8_t guardN_ = 0;                     // скільки разів спрацювала сторожа «play без сесії»
   uint16_t cur_ = 0;
   uint8_t rep_ = 0;
+  bool scope_ = false;                     // M7b: SCOPE=1 — навігація лише в папці поточного треку
   ShufNav nav_;                            // shuffle-коло (перестановка в арені плейлиста), історія, політика вибору
   uint16_t histBuf_[kHistLen] = {};        // кільце історії (2 Б на запис)
   uint8_t errRun_ = 0;                     // помилок відтворення підряд
@@ -184,7 +188,3 @@ class SdSource : public ISource {
   bool rdOpen_ = false;
   uint32_t rdBytes_ = 0, rdBusyUs_ = 0, rdT0_ = 0;
 };
-
-
-
-

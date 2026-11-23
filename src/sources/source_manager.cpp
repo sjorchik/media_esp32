@@ -9,6 +9,7 @@
 #include "core/app.h"  // g_bt: BTPAIR/BTFORGET (M7a)
 #include "core/device_state.h"
 #include "core/events.h"
+#include "sources/autostart_core.h"
 #include "storage/boot_guard_store.h"
 #include "storage/settings_store.h"
 #include "util/diag.h"
@@ -20,6 +21,14 @@ constexpr const char* TAG = "src";
 // M5c4b/Q7: носія для sd/usb немає (bt/off — не стосується)
 bool mediaMissing(SrcId id) {
   return (id == SrcId::SD && !DeviceState::sd()) || (id == SrcId::USB && !DeviceState::usb());
+}
+// M7b: чи дозволено відкривати USB при автостарті: у збірці з CH376 — присутність невідома/є, інакше — прапорець MEDIA
+bool usbMayOpen() {
+#if ENABLE_USB_CH376
+  return UsbPresence::mayOpen();
+#else
+  return DeviceState::usb();
+#endif
 }
 // M4c1: фаза heap для активації джерела
 HeapPhase::Phase actPhase(SrcId id) { return id == SrcId::BT ? HeapPhase::BtAct : id == SrcId::USB ? HeapPhase::UsbAct : HeapPhase::SdAct; }
@@ -36,9 +45,16 @@ void SourceManager::begin(AudioOut* audio, ISource* bt, ISource* sd, ISource* us
     lastSaved_ = st.lastSrc;
     shuf_ = st.shuf != 0;
     rep_ = st.rep;  // STATE із ними піде першим publish() після READY (pubShuf_/pubRep_ ще за замовчуванням)
+    scope_ = st.scope != 0;          // M7b: для запису v1 — типові (міграція в Settings::parse)
+    autostart_ = st.autostart != 0;
+    if (st.version < Settings::kVersion) {  // M7b: одноразова міграція v1 → v2 (SHUF/REP збережено)
+      LOGI(TAG, "налаштування v%u → v%u: scope=%d autostart=%d (типові)", (unsigned)st.version, (unsigned)Settings::kVersion,
+           scope_ ? 1 : 0, autostart_ ? 1 : 0);
+      persist();
+    }
   }
-  LOGI(TAG, "старт: src=off, shuf=%d rep=%u, останнє джерело в NVS: %s", shuf_ ? 1 : 0, (unsigned)rep_,
-       srcName((SrcId)lastSaved_));
+  LOGI(TAG, "старт: src=off, shuf=%d rep=%u scope=%d autostart=%d, останнє джерело в NVS: %s", shuf_ ? 1 : 0, (unsigned)rep_,
+       scope_ ? 1 : 0, autostart_ ? 1 : 0, srcName((SrcId)lastSaved_));
 }
 
 PlayState SourceManager::state() const {
@@ -51,14 +67,38 @@ void SourceManager::saveLast(SrcId id) {
   persist();
 }
 
-void SourceManager::persist() { SettingsStore::save(lastSaved_, shuf_ ? 1 : 0, rep_); }  // не змінилось → флеш не чіпаємо
+void SourceManager::persist() { SettingsStore::save(lastSaved_, shuf_ ? 1 : 0, rep_, scope_ ? 1 : 0, autostart_ ? 1 : 0); }  // не змінилось → флеш не чіпаємо
 
+// M7b: автостарт за NVS-прапорцем AUTOSTART. Рішення — Autostart::decide (чиста логіка). Відмова (немає носія, USB не відкрився,
+// порожній носій) — тиха: лише лог, без ERR; src лишається/повертається в off. Останнє джерело в NVS не чіпається.
 void SourceManager::resumeLast() {
-  if (BootGuard::protect()) {  // попередження вже виведено в BootGuard::init()
-    LOGI(TAG, "AUTO_RESUME_SOURCE пропущено (режим захисту)");
-    return;
+  Autostart::Env e = {autostart_, BootGuard::protect(), lastSaved_, DeviceState::sd(), usbMayOpen()};
+  const Autostart::Verdict v = Autostart::decide(e);
+  LOGI(TAG, "автостарт: %s (останнє джерело: %s)", Autostart::verdictName(v), srcName((SrcId)lastSaved_));
+  if (v != Autostart::Verdict::Start) return;  // для режиму захисту попередження вже виведено в BootGuard::init()
+  asPending_ = true;
+  Events::quietNoMedia(true);  // ERR,no_media на час спроби не шлеться
+  select((SrcId)lastSaved_);
+  autostartTick();
+}
+
+void SourceManager::autostartEnd() {
+  asPending_ = false;
+  Events::quietNoMedia(false);
+}
+
+// Викликається з loop(): sd/usb у scan — чекаємо; idle — тихо назад у off; інакше автостарт завершено.
+void SourceManager::autostartTick() {
+  if (!asPending_) return;
+  switch (Autostart::progress(cur_, state())) {
+    case Autostart::Progress::Wait: return;
+    case Autostart::Progress::Done: autostartEnd(); return;
+    case Autostart::Progress::Revert:
+      LOGI(TAG, "автостарт: %s не відкрито, повертаємось у src=off", srcName(cur_));
+      select(SrcId::Off);  // STATE,off,idle; ERR немає (no_media приглушено до autostartEnd)
+      autostartEnd();
+      return;
   }
-  if (lastSaved_ >= 1 && lastSaved_ <= 3) select((SrcId)lastSaved_);
 }
 
 void SourceManager::emitErr(Res r, const char* detail) { Events::err(resCode(r), detail); }
@@ -102,6 +142,7 @@ Res SourceManager::select(SrcId id) {
   if (nx) {
     nx->setShuffle(shuf_);
     nx->setRepeat(rep_);
+    nx->setScope(scope_);
     LOGI(TAG, "activate %s", srcName(id));
     HeapPhase::mark(actPhase(id));
     r = nx->activate();
@@ -159,6 +200,8 @@ void SourceManager::emitFullState() {
   char name[33];
   DeviceState::btName(name, sizeof name);
   Events::bt(DeviceState::btConnected(), name);
+  Events::scope(scope_);          // M7b: порядок за контрактом: STATE, MEDIA, BT, SCOPE, AUTOSTART, далі інформація джерела
+  Events::autostart(autostart_);
   ISource* s = src_[(int)cur_];
   if (s) s->emitInfo();
 }
@@ -184,6 +227,7 @@ void SourceManager::handle(const Cmd& c) {
       emitFullState();
       return;
     case CmdId::Src:
+      autostartEnd();  // M7b: вибір джерела користувачем скасовує спробу автостарту
       select((SrcId)c.arg);
       return;
     case CmdId::Shuf:
@@ -198,6 +242,26 @@ void SourceManager::handle(const Cmd& c) {
       persist();
       publish(false);
       return;
+    case CmdId::Scope: {  // M7b: будь-який state і src=off; відлуння лише при зміні, далі джерело саме шле TRACK
+      const bool v = c.arg != 0;
+      const bool changed = v != scope_;
+      scope_ = v;
+      if (changed) {
+        persist();
+        Events::scope(v);  // відлуння — перед TRACK, який породить setScope активного sd/usb
+      }
+      for (int i = 1; i <= 3; i++) src_[i]->setScope(v);
+      return;
+    }
+    case CmdId::Autostart: {  // M7b: будь-який state; лише зберігається й віддзеркалюється
+      const bool v = c.arg != 0;
+      if (v != autostart_) {
+        autostart_ = v;
+        persist();
+        Events::autostart(v);
+      }
+      return;
+    }
     case CmdId::BtPair: {  // M7a: лише при src=bt; результат — подія BT,pairing,, підтверджень немає
       Res r = cur_ == SrcId::BT ? g_bt.pair() : Res::BadState;
       if (r != Res::Ok) emitErr(r, proto::cmdName(c.id));  // ERR,bad_state,BTPAIR (src≠bt або вже підключено)
@@ -241,8 +305,5 @@ void SourceManager::loop(uint32_t nowMs) {
   presenceTick(nowMs);
 #endif
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
+  autostartTick();  // M7b: завершення спроби автостарту
 }
-
-
-
-

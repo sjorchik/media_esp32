@@ -33,6 +33,13 @@ bool parseSInt(const char* s, long& v) {
   return true;
 }
 
+bool parseFlag01(const char* s, uint8_t& v) {
+  long x = 0;
+  if (!parseUInt(s, x) || x > 1) return false;
+  v = (uint8_t)x;
+  return true;
+}
+
 HelloVerdict helloVerdict(const char* arg, int ourVer, long& ver) {
   if (!parseUInt(arg, ver)) return HelloVerdict::BadArg;
   return ver == ourVer ? HelloVerdict::Full : HelloVerdict::ReadyOnly;
