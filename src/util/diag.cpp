@@ -6,6 +6,7 @@
 #include "config.h"
 #include "util/log.h"
 
+#if DBG_CMDS
 namespace {
 struct Rec { const char* name; TaskHandle_t h; };
 Rec s_tasks[10];
@@ -37,3 +38,22 @@ void Diag::tick(uint32_t nowMs) {
   logHeap("periodic");
   logTasks();
 }
+#else
+// M8 реліз: діагностики heap/стеків немає (RAM −80 Б, жодних heap_caps/uxTaskGetStackHighWaterMark).
+void Diag::registerTask(const char*, TaskHandle_t) {}
+void Diag::logHeap(const char*) {}
+void Diag::logTasks() {}
+#if HEAP_PROBE  // лише env *_release_probe: вимір heap реліз-збірки (BT + телефон)
+namespace {
+uint32_t s_probeAt = 0;
+}
+void Diag::tick(uint32_t nowMs) {
+  if ((uint32_t)(nowMs - s_probeAt) < 10000) return;
+  s_probeAt = nowMs;
+  Log::logf('E', "heap", "probe free=%u largest=%u min_free=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), (unsigned)esp_get_minimum_free_heap_size());
+}
+#else
+void Diag::tick(uint32_t) {}
+#endif
+#endif

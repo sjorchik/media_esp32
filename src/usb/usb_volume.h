@@ -142,6 +142,22 @@ class UsbVolume {
 
   UsbFileReader& reader() { return rd_; }
 
+#if DBG_CMDS
+  // M8: безпечний доступ консолі (DBG,usb,*). Консоль працює в іншій задачі, ніж app, а app знищує обʼєкт у deactivate()/drop().
+  // dbgPin() під мʼютексом тому перевіряє наявність обʼєкта й закріплює його (drop() закріпленого відмовляє; обʼєкт знищить наступний
+  // deactivate). nullptr — обʼєкта немає («DBG,usb,inactive») або мʼютекс не взято. Кожен успішний dbgPin() — парний dbgUnpin().
+  // На відміну від get(), НЕ створює обʼєкт (0 байт нового heap), крім create=true (лише DBG,usb,mount: ручне монтування без джерела,
+  // як і раніше; обʼєкт знищить наступний deactivate USB). Лише діагностичні збірки.
+  static UsbVolume* dbgPin(bool create = false);
+  static void dbgUnpin();
+  struct DbgSnap {
+    uint32_t baud = 0, calls = 0, sectors = 0, cmds = 0, errors = 0, writes = 0;
+  };
+  // Знімок швидкості й лічильників блокового пристрою під мʼютексом; false — том не відкрито (blockDev()/sdDevice() були б nullptr).
+  bool dbgSnap(DbgSnap& o) const;
+  bool dbgResetStats();  // скинути лічильники блокового пристрою; false — том не відкрито
+#endif
+
  private:
   friend class LazySlot<UsbVolume>;
   UsbVolume();

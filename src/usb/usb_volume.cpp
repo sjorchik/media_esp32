@@ -22,6 +22,7 @@
 #include "usb/usb_chip_uart.h"
 #include "storage/nvs_gate.h"
 #include "usb/usb_presence.h"
+#include "util/dbg_pin.h"
 #include "util/heap_phases.h"
 #include "util/lazy_slot.h"
 #include "util/log.h"
@@ -180,6 +181,12 @@ UsbVolume::UsbVolume() : rd_(*this) {
 
 namespace {
 LazySlot<UsbVolume> s_slot;  // M4c3: обʼєкт тому на heap лише поки USB потрібен
+#if DBG_CMDS
+DbgPins s_pins;  // M8: закріплення обʼєкта консольними DBG-командами; pin() — під s_mtx, як і перевірка в drop()
+inline bool pinsFree() { return s_pins.isFree(); }
+#else
+inline bool pinsFree() { return true; }
+#endif
 
 // M4c3: замок для NvsGate — той самий мʼютекс, що й у Lk, але без доступу до обʼєкта (він може бути знищений між викликами).
 bool gateActive() { return UsbVolume::busy(); }
@@ -219,8 +226,45 @@ bool UsbVolume::idle() const {
 void UsbVolume::drop() {
   Lk g(0);  // мʼютекс чужий (консоль, запис NVS) — не знищуємо, спробує наступний deactivate
   if (!g.ok) return;
-  s_slot.drop([](UsbVolume& v) { return v.idle(); });  // мʼютекс статичний: Lk знімається після знищення обʼєкта
+  s_slot.drop([](UsbVolume& v) { return v.idle() && pinsFree(); });  // мʼютекс статичний: Lk знімається після знищення обʼєкта; M8: закріплений консоллю — не знищуємо
 }
+
+#if DBG_CMDS
+UsbVolume* UsbVolume::dbgPin(bool create) {
+  // Мʼютекс статичний і створюється разом із першим обʼєктом: поки обʼєкта не було, мʼютекса теж нема. Перше створення (лише create=true,
+  // DBG,usb,mount) іде без мʼютекса — гонка з одночасним SRC,usb можлива лише в цьому вузькому випадку (діагностика, залишок боргу).
+  if (!s_mtx) {
+    if (!create || !s_slot.acquire()) return nullptr;
+  }
+  Lk g;  // той самий мʼютекс, під яким drop() перевіряє піни й знищує: «є обʼєкт» і «закріплено» — атомарно
+  if (!g.ok) return nullptr;
+  if (create && !s_slot.exists() && !s_slot.acquire()) return nullptr;
+  return s_pins.pin(s_slot.exists()) ? s_slot.get() : nullptr;
+}
+
+void UsbVolume::dbgUnpin() { s_pins.unpin(); }  // лише атомарний декремент: відпускання піна не залежить від мʼютекса
+
+bool UsbVolume::dbgSnap(DbgSnap& o) const {
+  Lk g;
+  o = DbgSnap{};
+  if (!g.ok || !vol_ || !ses_.dev() || !dev_) return false;
+  const BlockDevStats& s = ses_.dev()->stats();
+  o.baud = ses_.info().baud;
+  o.calls = s.calls;
+  o.sectors = s.sectors;
+  o.cmds = s.cmds;
+  o.errors = s.errors;
+  o.writes = dev_->writeAttempts();
+  return true;
+}
+
+bool UsbVolume::dbgResetStats() {
+  Lk g;
+  if (!g.ok || !vol_ || !ses_.dev()) return false;
+  ses_.dev()->disk().resetStats();
+  return true;
+}
+#endif
 
 bool UsbVolume::present() const {
   Lk g;

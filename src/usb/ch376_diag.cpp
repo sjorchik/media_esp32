@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if ENABLE_USB_CH376
+#if ENABLE_USB_CH376 && DBG_CMDS
 
 #include <Arduino.h>
 #include <stdio.h>
@@ -68,7 +68,7 @@ void usbHelp() {
 // Стан драйвера без звернення до чіпа.
 void usbState() {
   Ch376& d = ch376_uart::driver();
-  char ib[8];
+  char ib[12];  // M8: 12 Б (int до 10 цифр + знак) — без -Wformat-truncation
   intText(ch376_uart::intLevel(), ib, sizeof ib);
   LOGI(TAG, "usb: запуск=%d швидкість=%u флешка=%d остання=%s подія=0x%02X", ch376_uart::started() ? 1 : 0,
        (unsigned)d.baud(), s_present ? 1 : 0, ch376ErrName(s_lastErr), (unsigned)d.lastEvent());
@@ -86,7 +86,7 @@ void usbStep(int n, const char* name, Ch376Err e, uint32_t t0) {
 // Рядок кроку init з рівнем INT до і після кроку.
 void usbStepI(int n, const char* name, Ch376Err e, uint32_t t0, int i0, int i1) {
   s_lastErr = e;
-  char a[8], b[8];
+  char a[12], b[12];
   intText(i0, a, sizeof a);
   intText(i1, b, sizeof b);
   LOGI(TAG, "init %d %s: %s, %u мкс, INT %s>%s", n, name, ch376ErrName(e), (unsigned)(micros() - t0), a, b);
@@ -241,7 +241,7 @@ void usbBaudAll() {
   size_t nAtt = 0;
   e = d.negotiateBaud(kCh376NegotiateTable, kCh376NegotiateN, att, kCh376NegotiateN, nAtt);
   for (size_t i = 0; i < nAtt && i < kCh376NegotiateN; i++) {
-    char rb[8];
+    char rb[12];  // M8: %02X від unsigned — до 8 символів + NUL
     rxText(att[i].rx, rb, sizeof rb);
     LOGI(TAG, "baud %u K=%02X: %s, rx=%s", (unsigned)att[i].baud, (unsigned)kCh376NegotiateTable[i].hi,
          ch376ErrName(att[i].res), rb);
@@ -268,7 +268,7 @@ void usbBaudOne(uint32_t bod, uint8_t k) {
     rx = att[0].rx;
   }
   s_lastErr = res;
-  char rb[8];
+  char rb[12];
   rxText(rx, rb, sizeof rb);
   LOGI(TAG, "baud1 %u K=%02X: %s, rx=%s, порт %u Бод", (unsigned)bod, (unsigned)k, ch376ErrName(res), rb,
        (unsigned)d.baud());
@@ -753,4 +753,4 @@ void Ch376Diag::handle(const proto::Msg& m) {
   }
 }
 
-#endif  // ENABLE_USB_CH376
+#endif  // ENABLE_USB_CH376 && DBG_CMDS

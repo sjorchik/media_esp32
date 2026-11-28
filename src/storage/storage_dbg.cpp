@@ -1,5 +1,7 @@
 #include "storage/storage_dbg.h"
 
+#if DBG_CMDS
+
 #include <Arduino.h>
 #include <atomic>
 #include <stdlib.h>
@@ -84,3 +86,5 @@ void StorageDbg::service() {
   }
   s_req.store(0);
 }
+
+#endif  // DBG_CMDS

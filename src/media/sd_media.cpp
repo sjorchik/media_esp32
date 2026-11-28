@@ -8,8 +8,12 @@
 
 #include "SdFat.h"
 #include "config.h"
+#include "media/sd_probe_policy.h"
 #include "pins.h"
 #include "util/log.h"
+#if DBG_CMDS
+#include "esp_heap_caps.h"
+#endif
 
 // Без UTF-8 SdFat спотворює не-ASCII імена: -DUSE_UTF8_LONG_NAMES=1 (platformio.ini).
 // Якщо SdFatConfig.h перевизначає макрос без #ifndef — зупиняємо збірку, а не ховаємо проблему.
@@ -44,9 +48,18 @@ volatile uint8_t s_sim = 0;  // M5c3: (uint8_t)MediaEvent, що чекає на 
 bool s_cdRaw = false, s_cdStable = false;
 uint32_t s_cdSince = 0, s_nextMountAt = 0;
 bool s_mountFailLogged = false;
-// опитування (SD_CD_PIN < 0)
-uint32_t s_pollAt = 0;
+// опитування (детектор вимкнено, M8/5): розклад проб + статистика спроб монтування (вимір часу невдалої спроби без картки)
+SdProbe::Sched s_sched;
 uint8_t s_pollFails = 0;
+bool s_quiet = false;                  // M8/5: під час проби не засмічувати лог WARN про відсутню картку (її відсутність — штатна)
+bool s_reasonLogged = false;           // M8/5: причину невдачі проби показуємо один раз (проводка/CS), далі тихо; скидається після вдалого монтування
+bool s_warnedSlow = false;
+uint32_t s_probeN = 0, s_probeFail = 0;                    // спроб монтування / з них невдалих
+uint32_t s_failLastMs = 0, s_failMaxMs = 0, s_failSumMs = 0;  // тривалість невдалих спроб
+uint32_t s_rmLastMs = 0, s_rmMaxMs = 0;                       // тривалість проби сектора, що виявила виймання
+#if DBG_CMDS
+uint32_t s_probeHeapMax = 0;           // найбільше падіння free heap за одну спробу (діагностика)
+#endif
 
 // SdFat не потокобезпечний: усі звернення до s_sd/s_file/s_dirs та SPI — під цим рекурсивним мʼютексом.
 // Власники: app (скан, mount, poll-probe) і задача mp3 (читання файлу під час відтворення).
@@ -79,6 +92,10 @@ bool beginAt(uint8_t idx) {
     // card()==nullptr → картка не пройшла ініціалізацію (CMD0/ACMD41: живлення/проводка/CS);
     // card()!=nullptr і errorCode=0 → картка жива, але ФС не знайдена (формат/розділ)
     SdCard* c = s_sd.card();
+    if (s_quiet) {  // M8/5: проба без детектора — картки може не бути, це не помилка: причину друкуємо лише раз (допомагає знайти проводку/CS)
+      if (s_reasonLogged) return false;
+      s_reasonLogged = true;
+    }
     if (!c) LOGW(TAG, "begin(%u МГц): картка не ініціалізувалась (живлення/проводка/CS)", (unsigned)kSdSpiMhz[idx]);
     else LOGW(TAG, "begin(%u МГц): errorCode=0x%02X errorData=0x%02X%s", (unsigned)kSdSpiMhz[idx], (unsigned)c->errorCode(),
               (unsigned)c->errorData(), c->errorCode() ? "" : " — ФС не знайдена (формат/розділ)");
@@ -93,12 +110,14 @@ bool beginAt(uint8_t idx) {
   return true;
 }
 
-bool mountInternal() {
+bool mountInternal(bool quick = false) {
   if (s_mounted) return true;
   for (uint8_t i = 0; i < kSdSpiSteps; i++) {  // нова картка: з максимальної частоти, відкат при невдачі
+    if (i && quick && !s_sd.card()) break;  // M8/5: картка не відповіла на CMD0 — решта сходинок частоти лише втрачає ≈85 мс кожна
     if (beginAt(i)) {
       s_speed = i;
       s_mounted = true;
+      s_reasonLogged = false;
       s_errStreak = 0;
       s_lastOkAt = millis();
       LOGI(TAG, "змонтовано, SPI %u МГц", (unsigned)kSdSpiMhz[i]);
@@ -106,6 +125,87 @@ bool mountInternal() {
     }
   }
   s_speed = 0;
+  return false;
+}
+
+// M8/5. Швидка перевірка «картка відповідає»: власний CMD0 з коротким очікуванням (≈1 мс при 400 кГц). Виміряно на залізі: SdFat begin() без
+// картки блокує задачу ≈2002 мс (тайм-аут ініціалізації; MISO без підтяжки «висить» низько = «зайнято»). Картка є, якщо R1 = 0x01 (idle) за ≤ 8
+// байтів; 0xFF (лінія в 1) і 0x00 (лінія в 0) — картки немає. Викликати під Guard, коли SdFat не змонтовано (шина вільна).
+bool cardAnswersCmd0() {
+  // До 5 спроб (повний begin() SdFat пробував CMD0 до 10 разів): картка, що саме встановлюється чи подає живлення, відповість не з першої.
+  // Без картки: 5 × ≈0,6 мс + 4 × 2 мс ≈ 11 мс.
+  for (int att = 0; att < 5; att++) {
+    s_spi.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+    pinMode(PIN_SD_CS, OUTPUT);
+    digitalWrite(PIN_SD_CS, HIGH);
+    for (int i = 0; i < 10; i++) s_spi.transfer(0xFF);  // ≥ 74 такти при CS = HIGH
+    digitalWrite(PIN_SD_CS, LOW);
+    s_spi.transfer(0xFF);
+    const uint8_t cmd0[6] = {0x40, 0x00, 0x00, 0x00, 0x00, 0x95};
+    for (uint8_t b : cmd0) s_spi.transfer(b);
+    uint8_t r = 0xFF;
+    for (int i = 0; i < 8; i++) {
+      r = s_spi.transfer(0xFF);
+      if (!(r & 0x80)) break;
+    }
+    digitalWrite(PIN_SD_CS, HIGH);
+    s_spi.transfer(0xFF);
+    s_spi.endTransaction();
+    if (r == 0x01) return true;
+    if (att < 4) delay(2);
+  }
+  return false;
+}
+
+// M8/5. Спроба монтування без детектора (завантаження, SRC,sd, опитування): тихо, лише перша сходинка частоти, якщо картка не
+// відповіла, з виміром тривалості. Блокує задачу app на час спроби; після невдалої без картки — оцінка ≈85 мс (10×CMD0 при 250 кГц), див. report_M8.
+bool probeMount() {
+  const uint32_t t0 = millis();
+#if DBG_CMDS
+  const uint32_t h0 = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
+#endif
+  s_quiet = true;
+  bool ok = false;
+  if (s_mounted) {
+    ok = true;
+  } else if (!cardAnswersCmd0()) {  // картки немає / не відповідає: повний begin() (≈2 с) не запускаємо
+    if (!s_reasonLogged) {
+      s_reasonLogged = true;
+      LOGW(TAG, "картка не відповідає на CMD0 (картки немає або проводка/живлення/CS; MISO без підтяжки)");
+    }
+  } else {
+    ok = mountInternal(true);
+  }
+  s_quiet = false;
+  const uint32_t dt = (uint32_t)(millis() - t0);
+  s_probeN++;
+  if (!ok) {
+    s_probeFail++;
+    s_failLastMs = dt;
+    s_failSumMs += dt;
+    if (dt > s_failMaxMs) s_failMaxMs = dt;
+    if (dt > kSdProbeWarnMs && !s_warnedSlow) {
+      s_warnedSlow = true;
+      LOGW(TAG, "невдала спроба монтування %u мс > %u мс: блокує app (опитування кожні %u мс)", (unsigned)dt, (unsigned)kSdProbeWarnMs,
+           (unsigned)kSdProbeIntervalMs);
+    }
+  }
+#if DBG_CMDS
+  const uint32_t h1 = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  if (h0 > h1 && h0 - h1 > s_probeHeapMax) s_probeHeapMax = h0 - h1;
+#endif
+  return ok;
+}
+
+// Проба змонтованої картки: читання сектора 0; при збої — одне повторне (вийнята картка не відповість двічі, шумова похибка — рідко).
+// Довга відмова першого читання (> 50 мс) означає «картки немає» — друге читання лише подвоїло б блокування app.
+bool probeConfirmed() {
+  const uint32_t t0 = millis();
+  if (probe()) return true;
+  if ((uint32_t)(millis() - t0) <= 50 && probe()) return true;
+  const uint32_t dt = (uint32_t)(millis() - t0);
+  s_rmLastMs = dt;  // разово при виніманні ≈300 мс (SdFat чекає «зайнято»); далі картка вважається відсутньою й опитується швидкою перевіркою CMD0
+  if (dt > s_rmMaxMs) s_rmMaxMs = dt;
   return false;
 }
 
@@ -176,7 +276,7 @@ bool SdMedia::begin() {
   if (!s_mtx) s_mtx = xSemaphoreCreateRecursiveMutex();
   if (!s_mtx) { LOGE(TAG, "не вдалося створити мʼютекс SdFat"); return false; }
   s_spi.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
-  if constexpr (SD_CD_PIN >= 0) {
+  if constexpr (kSdDetectOn) {  // M8/5: без детектора пін не чіпаємо (на залізі він «залипає» на «картка є»)
     pinMode(SD_CD_PIN, INPUT_PULLUP);
     s_cdRaw = s_cdStable = cdActive();  // стартовий стан без антидребезгу
   }
@@ -188,7 +288,17 @@ bool SdMedia::present() const { return s_present; }
 
 bool SdMedia::mount() {
   Guard g;
-  return g.ok && mountInternal();
+  if (!g.ok) return false;
+  if constexpr (kSdDetectOn) return mountInternal();
+  if (s_mounted) return true;
+  const bool ok = probeMount();  // M8/5: явне монтування (SRC,sd без детектора) — це і є визначення наявності картки
+  s_present = ok;
+  if (ok) s_blocked = false;     // користувач сам просить спробувати цю картку
+  return ok;
+}
+
+void SdMedia::recheck() {
+  if constexpr (!kSdDetectOn) s_sched.request();  // збій читання під час відтворення: перевірити присутність негайно
 }
 
 void SdMedia::unmount() {
@@ -207,7 +317,7 @@ MediaEvent SdMedia::poll(uint32_t now) {
 #if SKIP_TEST_CMDS
   if (s_sim) return simEvent();
 #endif
-  if constexpr (SD_CD_PIN >= 0) {
+  if constexpr (kSdDetectOn) {
     bool raw = cdActive();
     if (raw != s_cdRaw) {
       if (s_cdRaw != s_cdStable && raw == s_cdStable) s_cdBounce++;  // зміна не дожила до kSdDebounceMs
@@ -236,13 +346,18 @@ MediaEvent SdMedia::poll(uint32_t now) {
     if (!s_mountFailLogged) { s_mountFailLogged = true; LOGW(TAG, "картка є (CD), але mount не вдався; повтор кожні %u мс", (unsigned)kSdRemountMs); }
     return MediaEvent::None;
   } else {
-    if (!due(now, s_pollAt)) return MediaEvent::None;
-    s_pollAt = now + (s_blocked ? 4 * kSdPollMs : kSdPollMs);
-    if (s_mounted && (uint32_t)(now - s_lastOkAt) < kSdPollMs) { s_pollFails = 0; return MediaEvent::None; }  // є активність
+    // M8/5: детектора немає — наявність картки визначає проба. За розкладом (kSdProbeIntervalMs) або позачергово (recheck()).
+    if (!s_sched.due(now)) return MediaEvent::None;
+    const bool urgent = s_sched.urgent;
+    s_sched.done(now, s_blocked ? 4 * kSdProbeIntervalMs : kSdProbeIntervalMs);
+    if (s_mounted && SdProbe::skipForActivity(now, s_lastOkAt, kSdProbeActiveMs, urgent)) { s_pollFails = 0; return MediaEvent::None; }  // є активність
     Guard g;
-    if (!g.ok) return MediaEvent::None;  // SPI зайнятий читанням файлу: картка явно жива
+    if (!g.ok) {  // SPI зайнятий читанням файлу: картка явно жива; позачергову пробу повторимо
+      if (urgent) s_sched.request();
+      return MediaEvent::None;
+    }
     if (s_mounted) {
-      if (probe()) { okOp(); s_pollFails = 0; return MediaEvent::None; }
+      if (probeConfirmed()) { okOp(); s_pollFails = 0; return MediaEvent::None; }
       if (++s_pollFails >= kSdPollFails) {
         s_pollFails = 0;
         unmountInternal(false);
@@ -251,7 +366,7 @@ MediaEvent SdMedia::poll(uint32_t now) {
       }
       return MediaEvent::None;
     }
-    if (mountInternal()) {
+    if (probeMount()) {
       if (s_blocked) { unmountInternal(false); return MediaEvent::None; }  // та сама збійна картка: мовчки
       s_present = true;
       return MediaEvent::Inserted;
@@ -268,9 +383,21 @@ void SdMedia::dbgSnap(DbgSnap& o) {
   o.cdStable = s_cdStable;
   o.blocked = s_blocked;
   o.lostPending = s_lostPending;
-  o.cdPin = SD_CD_PIN;
+  o.cdPin = kSdDetectOn ? SD_CD_PIN : -1;
   o.cdLevel = -1;
-  if constexpr (SD_CD_PIN >= 0) o.cdLevel = digitalRead(SD_CD_PIN);
+  if constexpr (kSdDetectOn) o.cdLevel = digitalRead(SD_CD_PIN);
+  o.probes = s_probeN;
+  o.probeFail = s_probeFail;
+  o.failLastMs = s_failLastMs;
+  o.failMaxMs = s_failMaxMs;
+  o.failAvgMs = s_probeFail ? s_failSumMs / s_probeFail : 0;
+  o.rmLastMs = s_rmLastMs;
+  o.rmMaxMs = s_rmMaxMs;
+#if DBG_CMDS
+  o.heapMax = s_probeHeapMax;
+#else
+  o.heapMax = 0;
+#endif
   o.bounce = s_cdBounce;
   o.sim = s_simCnt;
 #if SKIP_TEST_CMDS
@@ -332,8 +459,8 @@ void SdMedia::info(MediaInfo& o) {
   o = MediaInfo{};
   o.present = s_present;
   o.mounted = s_mounted;
-  o.cdPin = SD_CD_PIN;
-  o.cdRaw = (SD_CD_PIN >= 0) ? (int)s_cdRaw : -1;
+  o.cdPin = kSdDetectOn ? SD_CD_PIN : -1;
+  o.cdRaw = kSdDetectOn ? (int)s_cdRaw : -1;
   o.errStreak = s_errStreak;
   o.errTotal = s_errTotal;
   o.cardType = "-";

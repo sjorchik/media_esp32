@@ -20,7 +20,9 @@
 #include "sources/stub_source.h"
 #include "storage/boot_guard_store.h"
 #include "storage/nvs_store.h"
+#if DBG_CMDS
 #include "storage/storage_dbg.h"
+#endif
 #include "util/diag.h"
 #include "util/heap_phases.h"
 #include "util/log.h"
@@ -49,7 +51,13 @@ static QueueHandle_t s_cmdQ = nullptr;
 void setup() {
   AudioOut::earlyMute();  // 1-й рядок: DAC у мʼюті (рівень залежить від DAC_MUTE_ACTIVE_HIGH)
   Log::begin();
+#if RELEASE_BUILD
+  // M8: у релізі LOGI вимкнено (LOG_LEVEL=2), тож банер друкується напряму. Префікс «медіамодуль WROOM fw=…» збережено; суфікс -release
+  // і назва збірки — лише тут (READY,<fw>,<proto> на UART1 не змінюється).
+  Log::logf('I', "main", "медіамодуль WROOM fw=%s-release proto=%d build=%s", FW_VERSION, kProtoVer, BUILD_NAME);
+#else
   LOGI("main", "медіамодуль WROOM fw=%s proto=%d", FW_VERSION, kProtoVer);
+#endif
 
 #if RELEASE_BLE_MEM
   esp_err_t er = esp_bt_controller_mem_release(ESP_BT_MODE_BLE);  // лише BT Classic
@@ -78,12 +86,12 @@ void setup() {
   UsbPresence::begin(millis());  // M4c2: фонова ініціалізація чіпа CH376S через kUsbPresInitDelayMs — READY/HB і інші джерела не чекають
 #endif
   Diag::logHeap("boot-no-bt");
-#if ENABLE_USB_CH376
+#if ENABLE_USB_CH376 && DBG_CMDS
   HeapPhase::printCaps("boot-no-bt", "");
 #endif
   g_bt.startStack();  // BT-стек піднімається один раз; після цього лишається ініціалізованим
   Diag::logHeap("boot");
-#if ENABLE_USB_CH376
+#if ENABLE_USB_CH376 && DBG_CMDS
   HeapPhase::printCaps("bt-started", "");
 #endif
   Diag::logTasks();
@@ -106,9 +114,11 @@ void loop() {
   uint32_t now = millis();
   g_sources.loop(now);
   BootGuard::tick(now);      // через kBootStableMs лічильник аварій → 0
+#if DBG_CMDS
   StorageDbg::service();     // DBG boot/settings виконує loopTask
+#endif
   Diag::tick(now);
-#if ENABLE_USB_CH376
+#if ENABLE_USB_CH376 && DBG_CMDS
   {  // M4c3: сторож глобального min_free (знаходить фазу)
     char ctx[40];
     snprintf(ctx, sizeof ctx, "src=%s pres=%s", srcName(g_sources.current()), usbPresName(UsbPresence::state()));

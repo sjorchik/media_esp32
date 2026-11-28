@@ -1,6 +1,6 @@
 #include "util/stall_watch.h"
 
-#ifdef ARDUINO
+#if defined(ARDUINO) && DBG_CMDS
 #include "esp_timer.h"
 
 namespace {

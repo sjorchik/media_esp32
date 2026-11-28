@@ -36,7 +36,8 @@ void record(Phase p, uint32_t freeB, uint32_t largestB);  // чиста логі
 const Rec& get(Phase p);
 void reset();
 
-#ifdef ARDUINO
+// M8: у релізі (DBG_CMDS=0) mark() — порожня вставка: жодних викликів heap_caps (обхід купи під замком) під час скану й відтворення.
+#if defined(ARDUINO) && DBG_CMDS
 void mark(Phase p);   // заміряти heap зараз і записати у фазу p
 void print();         // DBG,heap,phases: по рядку на фазу (короткі рядки)
 #if ENABLE_USB_CH376

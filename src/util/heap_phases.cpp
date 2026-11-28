@@ -1,5 +1,7 @@
 #include "util/heap_phases.h"
 
+#if !defined(ARDUINO) || DBG_CMDS  // M8: у релізі модуль порожній (RAM −0,13 КБ, без heap_caps у гарячих шляхах)
+
 #ifdef ARDUINO
 #include <esp_heap_caps.h>
 #include <Arduino.h>
@@ -117,3 +119,5 @@ void HeapPhase::watch(uint32_t nowMs, const char* ctx) {
 }
 #endif
 #endif
+
+#endif  // !ARDUINO || DBG_CMDS

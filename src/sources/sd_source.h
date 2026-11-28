@@ -51,8 +51,8 @@ class SdSource : public ISource {
   void idleLoop(uint32_t nowMs) override { service(nowMs); }
   void emitInfo() override;
   Res refreshMedia() override;
+  Res retryMedia() override;  // M4b4: повторне SRC,usb без тому — спроба відкрити його знову; M8/5: повторне SRC,sd без картки (без детектора) — нова спроба монтування
 #if ENABLE_USB_CH376
-  Res retryMedia() override;  // M4b4: повторне SRC,usb без тому — спроба відкрити його знову (виявлення вставлення — M4c)
   bool wantsFastLoop() const override;  // M4c1: триває скан USB → app не чекає чергу 10 мс
 #endif
 

@@ -21,6 +21,7 @@
 #include "util/stall_watch.h"
 #include "util/log.h"
 #include "media/scope.h"
+#include "media/sd_probe_policy.h"
 #include "util/utf8.h"
 
 namespace {
@@ -30,7 +31,9 @@ constexpr const char* kErrTooMany = "too_many_files";
 constexpr int kListPerSlice = 12;
 static_assert(kScanPathMax > Resume::kPathMax, "буфер шляху має вміщати шлях резюме + NUL");
 
+#if DBG_CMDS
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+#endif
 
 inline bool due(uint32_t now, uint32_t t) { return (int32_t)(now - t) >= 0; }
 
@@ -104,6 +107,13 @@ Res SdSource::activate() {
     return Res::Ok;
   }
 #endif
+  if (!SRC_IS_USB && !kSdDetectOn && !media_.mounted()) {  // M8/5: без детектора наявність картки визначає спроба монтування при SRC,sd
+    const bool ok = media_.mount();
+    if (ok != DeviceState::sd()) {  // результат змінився → MEDIA (STATE піде від менеджера після activate)
+      DeviceState::setSd(ok);
+      Events::media(DeviceState::sd(), DeviceState::usb());
+    }
+  }
   if (!media_.mounted()) {
     st_ = PlayState::Idle;
     LOGI(TAG, "activate: носія немає");
@@ -163,8 +173,13 @@ bool SdSource::wantsFastLoop() const {
 #endif
 
 void SdSource::service(uint32_t now) {
-  MediaEvent ev = media_.poll(now);
-  if (ev != MediaEvent::None) onMedia(ev);
+  // M8/5: SD без детектора (kSdDetectOn=0) опитуємо лише при src=sd або src=off. Під BT/USB не чіпаємо SPI й не робимо спроб монтування
+  // (пік heap BT, USB-обмін); стан картки уточнюється при поверненні в off або SRC,sd. З детектором — як раніше.
+  const bool probeAllowed = SRC_IS_USB || SdProbe::mayProbe(kSdDetectOn, active_, g_sources.current() == SrcId::Off);
+  if (probeAllowed) {
+    MediaEvent ev = media_.poll(now);
+    if (ev != MediaEvent::None) onMedia(ev);
+  }
   runDbg();
 }
 
@@ -222,18 +237,33 @@ Res SdSource::refreshMedia() {
   return Res::Ok;
 }
 
-#if ENABLE_USB_CH376
 // M4c2: повторне SRC,usb для активного джерела без тому (idle). Absent/Unsupported — як раніше лише ERR,no_media; інакше
 // відкриття стартує (Ok → менеджер пошле STATE,usb,scan).
+// M8/5: SD без детектора: повторне SRC,sd без картки (idle) — нова спроба монтування; вдалась → MEDIA,1 і скан (Ok), ні → ERR,no_media.
 Res SdSource::retryMedia() {
-  if (!prof_.ownsMount || !active_) return Res::NoMedia;
-  if (st_ != PlayState::Idle) return Res::Ok;  // скан, відкриття або відтворення вже йдуть
-  if (!UsbPresence::mayOpen()) return Res::NoMedia;
+#if ENABLE_USB_CH376
+  if (prof_.ownsMount) {
+    if (!active_) return Res::NoMedia;
+    if (st_ != PlayState::Idle) return Res::Ok;  // скан, відкриття або відтворення вже йдуть
+    if (!UsbPresence::mayOpen()) return Res::NoMedia;
+    scanRetry_ = 0;
+    startOpen();
+    return Res::Ok;
+  }
+#endif
+  if (kSdDetectOn || !active_ || st_ != PlayState::Idle || media_.mounted()) return Res::NoMedia;
+  const bool ok = media_.mount();
+  if (ok != DeviceState::sd()) {
+    DeviceState::setSd(ok);
+    Events::media(DeviceState::sd(), DeviceState::usb());
+  }
+  if (!ok) return Res::NoMedia;
   scanRetry_ = 0;
-  startOpen();
+  startScan();
   return Res::Ok;
 }
 
+#if ENABLE_USB_CH376
 void SdSource::startOpen() {
   st_ = PlayState::Scan;
   scanRetry_ = 0;
@@ -391,6 +421,7 @@ void SdSource::finishScan(Scanner::St r) {
     if (scanRetry_ == 0) {  // M5c3: перший збій міг бути від виймання картки — чекаємо Removed (st_ лишається scan)
       sus_ = Sus::Scan;
       susAt_ = millis();
+      media_.recheck();  // M8/5: без детектора — негайна проба присутності (картку могли вийняти); Removed надійде до кінця очікування
       LOGI(TAG, "скан: збій, вердикт відкладено на %u мс (картка?)", (unsigned)kCardLossGraceMs);
       return;
     }
@@ -802,6 +833,7 @@ void SdSource::pollPlayer(uint32_t now) {
         if (!g_audio.isMuted()) g_audio.mute();  // продюсера нема — тиша одразу
         sus_ = Sus::Play;
         susAt_ = now;
+        media_.recheck();  // M8/5: без детектора — негайна проба присутності: вийнято → Removed (MEDIA,0), на місці → звичайний read_fail після очікування
         break;
       default:
         LOGW(TAG, "помилка декодування #%u", (unsigned)cur_ + 1);
@@ -917,6 +949,9 @@ void SdSource::saveResume(bool periodic) {
 }
 
 // ============================================================ DBG
+// M8: увесь блок (≈400 рядків; DBG,list|sdread|play|tag|decode|nav|shuf|resume|failnext…) і дамп сторожа потрібні лише консолі UART0 → у релізі
+// (DBG_CMDS=0) замінені порожніми заглушками: Flash менший, runDbg() у loop нічого не перевіряє.
+#if DBG_CMDS
 
 bool SdSource::dbg(Dbg k, int arg) {
   bool ok = false;
@@ -969,7 +1004,7 @@ void SdSource::dbgInfo() {
   MediaInfo mi;
   media_.info(mi);
   if (mi.cdPin >= 0) LOGI(TAG, "sd: присутність=%d змонтовано=%d CD GPIO%d raw=%d", mi.present, mi.mounted, mi.cdPin, mi.cdRaw);
-  else LOGI(TAG, "sd: присутність=%d змонтовано=%d (опитування %u мс)", mi.present, mi.mounted, (unsigned)kSdPollMs);
+  else LOGI(TAG, "sd: присутність=%d змонтовано=%d (опитування %u мс)", mi.present, mi.mounted, (unsigned)kSdProbeIntervalMs);
   LOGI(TAG, "sd: SPI=%u МГц тип=%s FS=%s обсяг=%u МБ помилок підряд=%u всього=%u", (unsigned)mi.mhz, mi.cardType, mi.fs,
        (unsigned)mi.sizeMb, (unsigned)mi.errStreak, (unsigned)mi.errTotal);
   LOGI(TAG, "sd: джерело active=%d state=%s плейлист=%u треків, арена %u/%u Б", active_, stateName(st_),
@@ -1360,3 +1395,11 @@ void SdSource::dbgResume(bool clear) {
     LOGI(TAG, "resume: зараз #%u зсув=%u Б час=%u мс, останній запис зсув=%u Б", (unsigned)cur_ + 1, (unsigned)off, (unsigned)ms,
          (unsigned)rsmLastOff_);
 }
+
+#else  // !DBG_CMDS: реліз
+
+bool SdSource::dbg(Dbg, int) { return false; }
+void SdSource::runDbg() {}
+void SdSource::stallDump() {}
+
+#endif  // DBG_CMDS

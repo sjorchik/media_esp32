@@ -44,6 +44,9 @@ class IMedia {
   virtual void info(MediaInfo& out) = 0;
   // M4b4. Ідентифікатор тому (серійний номер ФС) для резюме USB; 0 = немає/не використовується (SD).
   virtual uint32_t volumeId() const { return 0; }
+  // M8/5. Попросити негайну перевірку присутності при наступному poll() (збій читання під час відтворення без card-detect: картку могли
+  // вийняти). SD без детектора: проба сектора поза розкладом; USB/SD з детектором: без дій.
+  virtual void recheck() {}
   // M4b4. Профіль скану (DBG,usb,vscan): what 0 = почати облік, 1 = зупинити, 2 = вивести в лог (wallMs/busyMs — час скану зі статистики Scanner). SD: no-op.
   virtual void scanProfile(int what, uint32_t wallMs = 0, uint32_t busyMs = 0) { (void)what; (void)wallMs; (void)busyMs; }
 #if ENABLE_USB_CH376

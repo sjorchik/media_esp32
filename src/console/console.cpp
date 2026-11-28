@@ -18,6 +18,7 @@ void onFrame(char* body, size_t, void*) { Router::dispatch(body, Origin::Console
 proto::FrameParser s_fp(onFrame, nullptr);
 char s_line[kConsoleLineMax];
 
+#if DBG_CMDS
 // M5c5: лічильники (28 Б). Пише лише задача console; читання з інших задач — знімок без синхронізації (діагностика).
 volatile uint32_t s_peak = 0, s_high = 0, s_bytes = 0, s_lines = 0, s_long = 0, s_longB = 0, s_maxLen = 0;
 
@@ -29,6 +30,12 @@ void sampleRx() {
   if ((uint32_t)a > s_peak) s_peak = (uint32_t)a;
   if ((uint32_t)a * 100u >= (uint32_t)kConsoleRxBuf * kConsoleRxHighPct) s_high = s_high + 1;
 }
+
+#define CON_CNT(x) x
+#else
+#define CON_CNT(x)
+inline void sampleRx() {}
+#endif
 
 void handleLine(char* line, size_t n) {
   while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
@@ -54,16 +61,16 @@ void taskFn(void*) {
     sampleRx();
     while (Serial.available() > 0) {  // читаємо до спорожнення
       int c = Serial.read();
-      s_bytes = s_bytes + 1;
+      CON_CNT(s_bytes = s_bytes + 1;)
       if (c == '\n' || c == '\r') {
         if (n && !overflow) {
           s_line[n] = 0;
-          if (n > s_maxLen) s_maxLen = (uint32_t)n;
-          s_lines = s_lines + 1;
+          CON_CNT(if (n > s_maxLen) s_maxLen = (uint32_t)n;)
+          CON_CNT(s_lines = s_lines + 1;)
           handleLine(s_line, n);
           sampleRx();  // найгірший момент: handleLine блокується на TX, RX тим часом наповнюється
         } else if (overflow) {
-          s_long = s_long + 1;
+          CON_CNT(s_long = s_long + 1;)
           LOGW(TAG, "рядок задовгий (> %u Б), відкинуто хвіст %u Б", (unsigned)(sizeof s_line - 1), (unsigned)dropped);
         }
         n = 0;
@@ -74,7 +81,7 @@ void taskFn(void*) {
       } else {
         overflow = true;
         dropped++;
-        s_longB = s_longB + 1;
+        CON_CNT(s_longB = s_longB + 1;)
       }
     }
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -83,6 +90,7 @@ void taskFn(void*) {
 
 }  // namespace
 
+#if DBG_CMDS
 Console::Stats Console::stats() {
   Stats s;
   s.rxCap = (uint32_t)kConsoleRxBuf;
@@ -99,6 +107,7 @@ Console::Stats Console::stats() {
 void Console::resetStats() {
   s_peak = s_high = s_bytes = s_lines = s_long = s_longB = s_maxLen = 0;
 }
+#endif
 
 void Console::begin() {
   TaskHandle_t h = nullptr;

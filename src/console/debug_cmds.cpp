@@ -1,5 +1,9 @@
 #include "console/debug_cmds.h"
 
+#include "config.h"
+
+#if DBG_CMDS  // M8: у релізі (RELEASE_BUILD=1) усі DBG-команди скомпільовано геть
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -14,6 +18,7 @@
 #include "core/router.h"
 #include "media/sd_media.h"
 #include "proto/link.h"
+#include "storage/nvs_gate.h"
 #include "storage/storage_dbg.h"
 #include "usb/ch376_diag.h"
 #include "usb/usb_presence_diag.h"
@@ -26,14 +31,36 @@ namespace {
 constexpr const char* TAG = "dbg";
 
 // M4b4: DBG-команди файлового джерела (nav, shuf, resume, list, play, tag, decode…) адресуються активному SD або USB.
-SdSource& fileSrc() {
+// M8: файлове джерело USB існує лише поки USB активне й знищується в задачі app (UsbSource::deactivate), а ця функція виконується в
+// задачі console. Тому USB-джерело ЗАКРІПЛЮЄТЬСЯ (dbgPin) на час команди; неактивне → «DBG,usb,inactive», без звернення до обʼєкта.
+// SD (g_sd) — статичний обʼєкт, закріплення не потребує.
+class FileRef {
+ public:
+  explicit FileRef(bool use = true) {
+    if (!use) return;
 #if ENABLE_USB_CH376
-  if (g_sources.current() == SrcId::USB) {  // M4c3: файлове джерело USB існує лише поки USB активне
-    if (SdSource* u = g_usb.impl()) return *u;
-  }
+    if (g_sources.current() == SrcId::USB) {
+      p_ = g_usb.dbgPin();
+      pinned_ = p_ != nullptr;
+      if (!p_) LOGW(TAG, "DBG,usb,inactive");
+      return;
+    }
 #endif
-  return g_sd;
-}
+    p_ = &g_sd;
+  }
+  ~FileRef() {
+#if ENABLE_USB_CH376
+    if (pinned_) g_usb.dbgUnpin();
+#endif
+  }
+  FileRef(const FileRef&) = delete;
+  FileRef& operator=(const FileRef&) = delete;
+  SdSource* get() const { return p_; }
+
+ private:
+  SdSource* p_ = nullptr;
+  bool pinned_ = false;
+};
 
 bool toInt(const char* s, long& v) {
   if (!s || !*s) return false;
@@ -68,6 +95,9 @@ void help() {
 #endif
   LOGI(TAG, "DBG,settings — збережені last_src/shuf/rep (CRC) | DBG,settings,clear — стерти set_v1");
   LOGI(TAG, "DBG,link[,reset] — втрати черг, злиті TIME, час відправки кадру (UART1+дзеркало)");
+#if ENABLE_USB_CH376
+  LOGI(TAG, "DBG,nvs[,reset] — записи NVS: усього / під замком USB / без замка (замок не отримано)");
+#endif
   LOGI(TAG, "DBG,console[,reset] — M5c5: заповнення RX UART0 (cap/peak/high), рядки ok/long, макс. довжина, байти");
   LOGI(TAG, "DBG,lvl — рівень виходу bt/sd/usb і час рівня на кадр | DBG,lvl,<bt|sd|usb>,<-40..0> — послаблення, дБ (лише RAM, після перезапуску 0)");
   LOGI(TAG, "DBG,lvl,reset — скинути лічильники блоків | DBG,heap,phases | DBG,heap,reset — мінімум heap по фазах (M4c1)");
@@ -140,10 +170,14 @@ void aout() {
   g_sd.dec().snap(d);
   LOGI(TAG, "aout: ready=%d muted=%d abort=%d | %u Гц %u кан gain=%u%%", a.ready, a.muted, a.aborting, (unsigned)a.rate,
        (unsigned)a.channels, (unsigned)a.gainPct);
-  const SdSource& fs = fileSrc();
-  LOGI(TAG, "aout: src=%s state=%s | %s=%s errRun=%u/%u failnext=%u(%s)", srcName(g_sources.current()),
-       stateName(g_sources.state()), srcName(fs.id()), stateName(fs.playState()), (unsigned)fs.errRun(), (unsigned)kPlayErrStop,
-       (unsigned)fs.failLeft(), fs.failIsDecode() ? "decode" : "read");
+  FileRef fr;
+  if (const SdSource* fs = fr.get()) {
+    LOGI(TAG, "aout: src=%s state=%s | %s=%s errRun=%u/%u failnext=%u(%s)", srcName(g_sources.current()),
+         stateName(g_sources.state()), srcName(fs->id()), stateName(fs->playState()), (unsigned)fs->errRun(), (unsigned)kPlayErrStop,
+         (unsigned)fs->failLeft(), fs->failIsDecode() ? "decode" : "read");
+  } else {
+    LOGI(TAG, "aout: src=%s state=%s | файлове джерело неактивне", srcName(g_sources.current()), stateName(g_sources.state()));
+  }
   LOGI(TAG, "aout: мʼют %u/%u анмʼют %u/%u fmt=%u stop=%u (виклики/реальні переходи)", (unsigned)a.muteCalls,
        (unsigned)a.muteDone, (unsigned)a.unmuteCalls, (unsigned)a.unmuteDone, (unsigned)a.fmtCalls, (unsigned)a.stopCalls);
   if (a.lastTrans) LOGI(TAG, "aout: остання зміна '%c' %u мс тому", a.lastTrans, (unsigned)a.lastTransAgoMs);
@@ -173,9 +207,17 @@ void media() {
     LOGI(TAG, "media: змонтовано=%d присутність=%d | CD GPIO%d рівень=%d (активний %s) стабільний=%d | заблоковано=%d lost=%d", s.mounted,
          s.present, s.cdPin, s.cdLevel, SD_CD_ACTIVE_LOW ? "LOW" : "HIGH", s.cdStable, s.blocked, s.lostPending);
   else LOGI(TAG, "media: змонтовано=%d присутність=%d | card-detect немає (опитування %u мс) заблоковано=%d lost=%d", s.mounted, s.present,
-            (unsigned)kSdPollMs, s.blocked, s.lostPending);
+            (unsigned)kSdProbeIntervalMs, s.blocked, s.lostPending);
   LOGI(TAG, "media: Inserted прийнято=%u дубль=%u | Removed прийнято=%u дубль=%u | відкинуто дебаунсом=%u (kSdDebounceMs=%u мс)",
        (unsigned)c.insOk, (unsigned)c.insDup, (unsigned)c.remOk, (unsigned)c.remDup, (unsigned)s.bounce, (unsigned)kSdDebounceMs);
+  if (s.cdPin < 0) {  // M8/5: вимір спроб монтування без детектора (час невдалої спроби без картки, навантаження, heap)
+    const unsigned avg = (unsigned)s.failAvgMs;
+    LOGI(TAG, "media: проби монтування=%u невдалих=%u | невдала спроба остання/сер./макс.=%u/%u/%u мс | проба вийнятої картки остання/макс.=%u/%u мс", (unsigned)s.probes,
+         (unsigned)s.probeFail, (unsigned)s.failLastMs, avg, (unsigned)s.failMaxMs, (unsigned)s.rmLastMs, (unsigned)s.rmMaxMs);
+    LOGI(TAG, "media: навантаження app ≈ %u.%u%% (сер. невдала спроба / інтервал %u мс), макс. падіння heap за спробу=%u Б (поріг блокування %u мс)",
+         (unsigned)(avg * 100u / kSdProbeIntervalMs), (unsigned)(avg * 1000u / kSdProbeIntervalMs % 10u), (unsigned)kSdProbeIntervalMs, (unsigned)s.heapMax,
+         (unsigned)kSdProbeWarnMs);
+  }
   LOGI(TAG, "media: src=%s sd-активне=%d state=%s | імітацій=%u очікує=%u | сторожа(play без сесії)=%u | DeviceState sd=%d usb=%d",
        srcName(g_sources.current()), g_sd.active(), stateName(g_sd.playState()), (unsigned)s.sim, (unsigned)s.simPend, (unsigned)c.guard,
        DeviceState::sd(), DeviceState::usb());
@@ -273,7 +315,10 @@ void DebugCmds::handle(const proto::Msg& m) {
       LOGW(TAG, "DBG,%s,<n> (n ≥ 1, номер із DBG,list)", k == SdSource::Dbg::Play ? "play" : k == SdSource::Dbg::Tag ? "tag" : "sdread");
       return;
     }
-    if (!(k == SdSource::Dbg::Info ? g_sd : fileSrc()).dbg(k, (int)n)) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fileSrc().id()));
+    FileRef fr(k != SdSource::Dbg::Info);
+    SdSource* tgt = k == SdSource::Dbg::Info ? &g_sd : fr.get();
+    if (!tgt) return;  // USB неактивне: «DBG,usb,inactive» уже надруковано
+    if (!tgt->dbg(k, (int)n)) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(tgt->id()));
   } else if (!strcasecmp(c, "lvl")) {
     if (m.argc == 1) {
       lvlShow();
@@ -325,7 +370,9 @@ void DebugCmds::handle(const proto::Msg& m) {
       LOGW(TAG, "DBG,failnext,<0..50>[,read|decode]");
       return;
     }
-    if (!fileSrc().dbg(SdSource::Dbg::FailNext, (int)n | (dec ? 0x100 : 0))) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fileSrc().id()));
+    FileRef fr;
+    if (!fr.get()) return;
+    if (!fr.get()->dbg(SdSource::Dbg::FailNext, (int)n | (dec ? 0x100 : 0))) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fr.get()->id()));
 #else
     LOGW(TAG, "DBG,failnext вимкнено (SKIP_TEST_CMDS=0)");
 #endif
@@ -337,7 +384,9 @@ void DebugCmds::handle(const proto::Msg& m) {
         LOGW(TAG, "DBG,resume,tail,<0..3600000 мс>");
         return;
       }
-      if (!fileSrc().dbg(SdSource::Dbg::ResumeTail, (int)n)) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fileSrc().id()));
+      FileRef fr;
+      if (!fr.get()) return;
+      if (!fr.get()->dbg(SdSource::Dbg::ResumeTail, (int)n)) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fr.get()->id()));
       return;
     }
     bool clear = m.argc == 2 && !strcasecmp(m.args[1], "clear");
@@ -345,7 +394,9 @@ void DebugCmds::handle(const proto::Msg& m) {
       LOGW(TAG, "DBG,resume[,clear|,tail,<мс>]");
       return;
     }
-    if (!fileSrc().dbg(clear ? SdSource::Dbg::ResumeClear : SdSource::Dbg::Resume, 0)) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fileSrc().id()));
+    FileRef fr;
+    if (!fr.get()) return;
+    if (!fr.get()->dbg(clear ? SdSource::Dbg::ResumeClear : SdSource::Dbg::Resume, 0)) LOGW(TAG, "%s: попередня DBG-команда ще виконується", srcName(fr.get()->id()));
   } else if (!strcasecmp(c, "boot") || !strcasecmp(c, "settings")) {
     // NVS пише лише loopTask: консоль ставить запит у скриньку (storage_dbg)
     const bool isBoot = !strcasecmp(c, "boot");
@@ -378,6 +429,16 @@ void DebugCmds::handle(const proto::Msg& m) {
       return;
     }
     if (!StorageDbg::post(req, arg)) LOGW(TAG, "попередня DBG-команда сховища ще виконується");
+#if ENABLE_USB_CH376
+  } else if (!strcasecmp(c, "nvs")) {  // M8: статистика NvsGate (M4c3): чи записи NVS справді йдуть під замком USB під час відтворення
+    if (m.argc >= 2 && !strcasecmp(m.args[1], "reset")) {
+      NvsGate::resetStats();
+      LOGI(TAG, "лічильники NVS скинуто");
+      return;
+    }
+    const NvsGate::Stats& g = NvsGate::stats();
+    LOGI(TAG, "nvs: записів=%u під замком USB=%u без замка(missed)=%u", (unsigned)g.writes, (unsigned)g.locked, (unsigned)g.missed);
+#endif
   } else if (!strcasecmp(c, "link")) {
     if (m.argc >= 2 && !strcasecmp(m.args[1], "reset")) {
       Link::resetTxStats();
@@ -412,3 +473,5 @@ void DebugCmds::handle(const proto::Msg& m) {
     LOGW(TAG, "невідома DBG-команда '%s' (DBG,help)", c);
   }
 }
+
+#endif  // DBG_CMDS

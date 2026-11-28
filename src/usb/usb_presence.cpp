@@ -17,7 +17,9 @@ UsbPresenceCore& core() {
 }
 volatile bool s_manual = false;
 UsbPres s_last = UsbPres::Unknown;
+#if DBG_CMDS
 uint32_t s_heapStart = 0;  // free перед початком послідовності обміну (діагностика витоку)
+#endif
 uint16_t s_lastFails = 0;
 
 void logInitFail() {
@@ -53,12 +55,16 @@ void tick(uint32_t nowMs, bool btActive, uint32_t freeHeap) {
   e.portBusy = ch376_uart::started() && !c.busy();
   const uint32_t t0 = micros();
   const bool wasBusy = c.busy();
+#if DBG_CMDS  // M8: два обходи купи на ітерацію loop лише заради рядка логу — у релізі вимкнено
   if (!wasBusy) s_heapStart = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
+#endif
   c.tick(e);
+#if DBG_CMDS
   if (wasBusy && !c.busy()) {  // послідовність (ініціалізація або перевірка) завершилась: порт запаркований
     const uint32_t now = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
     LOGI(TAG, "послідовність завершено: heap free %u → %u Б (%+d)", (unsigned)s_heapStart, (unsigned)now, (int)now - (int)s_heapStart);
   }
+#endif
   const uint32_t dt = (micros() - t0) / 1000u;
   if ((wasBusy || c.busy()) && dt > kUsbPresStepWarnMs)
     LOGW(TAG, "крок перевірки %u мс (> %u мс; ініціалізація/probe/узгодження швидкості можуть бути довшими)", (unsigned)dt, (unsigned)kUsbPresStepWarnMs);

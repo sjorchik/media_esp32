@@ -303,3 +303,52 @@ SdFat не потокобезпечний: усі виклики серіалі�
 - `SRC,usb` при фоновому `unsupported`: перше відкриття повне (з самоперевіркою); вердикт кешується до наступного вставлення/виймання.
 - `DBG,heap,caps[,мітка]` (збірки з USB): heap_caps 8BIT/INTERNAL; у логу з'являються рядки «новий min_free … остання фаза …».
 - Прибрано: `UsbMediaPolicy`, `USB_SCAN_STAGE` (кроки 1–5, env `esp32dev_usb_s1..s4`), режим одного проходу Scanner, `ioLock/ioUnlock`.
+
+## 17. Збірки (env) (M8)
+
+Цей розділ — єдине джерело правди про середовища. Якщо список у §3 суперечить цьому (там `esp32dev` названо «релізом»), діє цей розділ: після M8 `esp32dev` — **діагностична** збірка.
+
+**Діагностичні** (повний лог, `DBG,*` на UART0, `HeapPhase`/`StallWatch`/`Diag`, дзеркало `TX …` кадрів в UART0) і **релізні** (`RELEASE_BUILD=1`, `LOG_LEVEL=2`): у релізі `DBG`-команди скомпільовано геть (рядок `DBG,…` з UART0 лишається без відповіді; з UART1, як і раніше, `ERR,unknown_cmd,DBG`), лог UART0 — стартовий банер (`медіамодуль WROOM fw=<версія>-release proto=4 build=<env>`) і WARN/ERROR. UART-контракт (`READY,<fw>,<proto>`, `HB`, усі команди й події, M7a/M7b) працює повністю й не залежить від типу збірки; `READY` суфікса `-release` не має.
+
+| env | Призначення | Що прошивати в пристрій | ЦАП | USB (CH376S) |
+|---|---|---|---|---|
+| `esp32dev` | діагностика SD/BT, стрес-скрипти | ні (стенд) | UDA1334A (`-DDAC_MUTE_ACTIVE_HIGH=1`) | немає |
+| `esp32dev_test` | + тестові `DBG` (`failnext`, `media,ins\|rem`, `boot,crash\|set`) | ні | UDA1334A | немає |
+| `esp32dev_usb` | діагностика з USB, `DBG,usb,*`, стрес USB | ні | UDA1334A | є |
+| `esp32dev_usb_poll`, `esp32dev_usb1m` | запасні стенди M4c2 / M4b4 | ні | UDA1334A | є |
+| **`esp32dev_release`** | **реліз без USB** | **так (кінцева плата без CH376S)** | **PCM5102** | немає |
+| **`esp32dev_usb_release`** | **реліз з USB** | **так (кінцева плата)** | **PCM5102** | є |
+| **`esp32dev_usb_release_uda`** | реліз з USB для **поточної** плати з UDA1334A | так (поточна плата) | UDA1334A | є |
+| `native` | юніт-тести (`pio test -e native`) | — | — | — |
+
+**PCM5102 і UDA1334A.** Різниця лише в полярності піна `GPIO27` (`PIN_XSMT`): PCM5102 — XSMT, HIGH = звук (прапорця немає); UDA1334A — MUTE, HIGH = мʼют (`-DDAC_MUTE_ACTIVE_HIGH=1`). У релізних env прапорець вимкнено, крім `esp32dev_usb_release_uda`. Прошивка з неправильним прапорцем не ламає залізо, але звук буде замʼючено, коли треба грати, і навпаки. Переконатись, що прапорець у збірці є чи немає: `pio run -e <env> -v` і пошук `DAC_MUTE_ACTIVE_HIGH`; після старту діагностична збірка друкує «I2S готовий … мʼют: HIGH=мʼют (UDA1334A)» або «LOW=мʼют (PCM5102)» (у релізі це INFO, його не видно).
+
+Команди (COM-порт підставити свій):
+
+```
+pio run -e esp32dev_release
+pio run -e esp32dev_usb_release
+pio run -e esp32dev_usb_release_uda
+pio run -e esp32dev_usb_release_uda -t upload --upload-port COMx
+pio device monitor -p COMx -b 460800
+```
+
+**Які env потрібні скриптам `tools/`** (скрипти, що читають `DBG` або INFO-лог по UART0, у релізі не працюють: команд і INFO-логу там немає):
+
+| Скрипт | Діагностичні env | Реліз |
+|---|---|---|
+| `m5c4_frames.py` (UART1) | будь-який; `--usb-expected 1 --usb-flash` — з USB | **так** (`esp32dev_usb_release[_uda]`, `esp32dev_release` без `--usb-*`) |
+| `m4c2_hotplug.py` (UART1) | `esp32dev_usb` | так, крім підказок про `DBG,usb,pres` |
+| `m5c5_src_stress.py` (UART0 `DBG` + UART1) | `esp32dev`, `esp32dev_usb` | **ні** |
+| `m5c6_resume_tail.py` (`DBG,resume,tail`, рядки `STATE` з дзеркала UART0) | `esp32dev`, `esp32dev_usb` | **ні** |
+| `m4c3_nvs_check.py` (`DBG,decode`, дзеркало UART0) | `esp32dev_usb` | **ні** |
+| `m5c1_series.py` | `esp32dev_test` | **ні** |
+| `m8_dbg_usb_cycle.py` (цикл `SRC,usb`/`SRC,off` + `DBG,usb,*`) | `esp32dev_usb` | **ні** |
+
+### Детектор картки SD (M8, розд. 5)
+
+Пін `SD_CD_PIN` (GPIO21) на залізі показує «картка є» і без картки, тому детектор — опція `kSdCardDetect` у `config.h`, **типово вимкнено** (`-DSD_CARD_DETECT=1` вмикає; потрібен справний card-detect). Контракт UART не змінюється.
+
+Детектор вимкнено: наявність картки визначає спроба монтування — при завантаженні, при `SRC,sd` (і повторному `SRC,sd` без картки) та періодично (`kSdProbeIntervalMs` = 3 с), поки `src=off` або активне SD. Під BT і USB SD не опитується. `MEDIA,<sd>,<usb>` шлеться при зміні результату. Виймання під час відтворення SD ловить помилка читання: вона запускає негайну перевірку присутності, `Removed` дає `MEDIA,0,…` (як при виніманні з детектором), а якщо картка на місці — звичайний `ERR,read_fail` і пропуск треку. Детектор увімкнено — поведінка як до M8 (розд. 5).
+
+Налаштування в `config.h`: `kSdProbeIntervalMs` (3000), `kSdProbeActiveMs` (1000), `kSdProbeWarnMs` (300), `kSdPollFails` (1).

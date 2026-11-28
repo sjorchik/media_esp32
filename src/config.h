@@ -2,6 +2,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pins.h"  // M8/5: kSdDetectOn залежить від SD_CD_PIN
+
 // ============================================================
 //  РОЗПОДІЛ ЗАДАЧ FreeRTOS (документація)
 //  Ядро 0 (PRO): BT-стек (контролер + Bluedroid; задачі BTC_TASK/BTU_TASK/BtAppT
@@ -27,8 +29,28 @@ inline constexpr uint8_t kScopeDefault = 0;      // SCOPE: 0 = навігаці�
 inline constexpr uint8_t kAutostartDefault = 1;  // AUTOSTART: 1 = після завантаження відновлювати останнє джерело (замінює AUTO_RESUME_SOURCE)
 
 // ---- Прапорці збірки ----
+// M8: реліз-збірка (env *_release*): -DRELEASE_BUILD=1 -DLOG_LEVEL=2. Діагностичні env цих прапорців не задають → поведінка як раніше.
+#ifndef RELEASE_BUILD
+#define RELEASE_BUILD 0        // 1: без DBG-команд консолі, без діагностичних модулів; UART-контракт повний
+#endif
+#ifndef DBG_CMDS
+#define DBG_CMDS (!RELEASE_BUILD)  // 1: DBG,* на UART0 + діагностика, потрібна скриптам tools/*.py (HeapPhase, StallWatch, Diag, дзеркало TX)
+#endif
 #ifndef LOG_LEVEL
 #define LOG_LEVEL 3            // 1=E 2=W 3=I 4=D
+#endif
+// M8: HEAP_PROBE=1 — ЛИШЕ для вимірювання heap реліз-збірки (env *_release_probe, НЕ прошивати кінцево): Diag::tick раз на 10 с друкує рядок
+// «probe free=… largest=… min_free=…» напряму (поза LOG_LEVEL). Реліз без цього прапорця heap не вимірює (діагностики там немає).
+#ifndef HEAP_PROBE
+#define HEAP_PROBE 0
+#endif
+// Назва збірки для стартового банера (лише реліз): -DBUILD_ID=esp32dev_usb_release (токен без лапок)
+#define BUILD_STR_(x) #x
+#define BUILD_STR(x) BUILD_STR_(x)
+#ifdef BUILD_ID
+#define BUILD_NAME BUILD_STR(BUILD_ID)
+#else
+#define BUILD_NAME "?"
 #endif
 #ifndef DAC_MUTE_ACTIVE_HIGH
 #define DAC_MUTE_ACTIVE_HIGH 0 // 0 = PCM5102 (XSMT: HIGH=звук); 1 = UDA1334A (MUTE: HIGH=мʼют)
@@ -331,13 +353,23 @@ inline constexpr uint32_t kBtHeapAfterMs = 1500;            // через скі
 #ifndef SD_CD_ACTIVE_LOW
 #define SD_CD_ACTIVE_LOW 1             // 1: при вставленій картці контакт CD замкнений на GND
 #endif
+// M8/5: детектор картки SD (пін SD_CD_PIN у pins.h). На залізі пін 21 показує «картка є» і без картки, тому типово ВИМКНЕНО: наявність
+// картки визначає спроба монтування (при завантаженні, при SRC,sd, періодично kSdProbeIntervalMs, поки src=off або SD активне; під BT/USB
+// не опитується). 1 — поведінка до M8/5 (card-detect по піну). Вмикати лише коли CD працює: -DSD_CARD_DETECT=1.
+#ifndef SD_CARD_DETECT
+#define SD_CARD_DETECT 0
+#endif
+inline constexpr bool kSdCardDetect = SD_CARD_DETECT != 0;
+inline constexpr bool kSdDetectOn = kSdCardDetect && SD_CD_PIN >= 0;  // ефективний режим: детектор увімкнено і пін існує
 inline constexpr uint8_t  kSdSpiMhz[] = {20, 10, 4};   // сходинки частоти VSPI (відкат при помилках)
 inline constexpr uint8_t  kSdSpiSteps = sizeof(kSdSpiMhz);
 inline constexpr uint8_t  kSdErrStepDown = 2;          // кожні N помилок підряд — сходинка вниз (2→10, 4→4 МГц)
 inline constexpr uint8_t  kSdErrUnmount = 5;           // помилок підряд — відмонтування
 inline constexpr uint32_t kSdDebounceMs = 100;         // антидребезг card-detect
-inline constexpr uint32_t kSdPollMs = 500;             // опитування присутності, коли SD_CD_PIN < 0
-inline constexpr uint8_t  kSdPollFails = 2;            // невдалих проб підряд = картку вийнято
+inline constexpr uint32_t kSdProbeIntervalMs = 3000;   // M8/5: інтервал опитування (спроба монтування / проба сектора), коли детектор вимкнено
+inline constexpr uint32_t kSdProbeActiveMs = 1000;     // M8/5: успішне читання не давніше за це = картка жива, пробу сектора пропускаємо (відтворення)
+inline constexpr uint32_t kSdProbeWarnMs = 300;        // M8/5: спроба довша за це → один LOGW (блокує app; рішення — у звіті M8)
+inline constexpr uint8_t  kSdPollFails = 1;            // невдалих проб підряд = картку вийнято (проба = два читання сектора 0 підряд)
 inline constexpr uint32_t kSdRemountMs = 3000;         // пауза між невдалими mount, поки CD каже «картка є»
 inline constexpr uint8_t  kSdScanRetries = 2;          // автоповтори скану після помилки читання
 inline constexpr uint32_t kSdLockWaitMs = 1000;        // очікування мʼютекса SdFat у poll()/mount (читання ≤ ~300 мс)
@@ -351,6 +383,7 @@ inline constexpr size_t   kScanPathMax = 256;          // буфер шляху 
 inline constexpr uint32_t kScanSliceMs = 15;           // порція скану за ітерацію loopTask
 // ---- M4b4: USB як джерело (лише при ENABLE_USB_CH376=1) ----
 inline constexpr uint32_t kUsbLockWaitMs = 1500;       // очікування мʼютекса USB-тому (читання шматка ≤ ~40 мс на 1 Мбод, відкриття — до секунд, але без читачів)
+inline constexpr uint32_t kDbgPinWaitMs = 100;         // M8: скільки deactivate() чекає, поки консольна DBG-команда відпустить закріплений обʼєкт USB; далі обʼєкт знищується відкладено
 inline constexpr uint32_t kUsbScanWarnMs = 8000;       // скан довший → LOGW (варіанти прискорення — у звіті)
 // Зворотний бік: decodeLoop докачує вхід до повних kDecInBytes (≈3–5 КБ за раз). На USB (≈83 КБ/с) це 40–65 мс при DMA-запасі ≈23 мс → underrun.
 // Для USB докачування добирає буфер лише до kDecInRefill+128 і не більше цього числа за виклик (страховка). 0 = без обмеження (SD).

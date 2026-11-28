@@ -5,6 +5,7 @@
 
 #include "media/usb_media.h"
 #include "sources/sd_source.h"
+#include "util/dbg_pin.h"
 
 // M4b4. USB-джерело: ті самі скан, плейлист, навігація, shuffle, резюме й помилки, що в SD (SdSource), але з профілем kUsbProfile
 // (STATE,usb; резюме rsm_usb із серійним номером тому; слот рівня usb; том відкриває activate() і закриває deactivate()).
@@ -43,6 +44,9 @@ class UsbSource final : public ISource {
     if (impl_) impl_->loop(nowMs);
   }
   void idleLoop(uint32_t nowMs) override {
+#if DBG_CMDS
+    reap();  // M8: відкладене знищення обʼєкта, який консоль тримала закріпленим у момент deactivate()
+#endif
     if (impl_) impl_->idleLoop(nowMs);
   }
   void emitInfo() override {
@@ -54,13 +58,26 @@ class UsbSource final : public ISource {
 
   // DBG (консоль): без активного USB — повідомлення в лог (true = «прийнято»).
   bool dbg(SdSource::Dbg k, int arg);
-  // Файлове джерело, поки USB активне; інакше nullptr (DBG-команди консолі адресуються активному джерелу).
+  // Файлове джерело, поки USB активне; інакше nullptr. Лише для app-задачі: консоль цим вказівником користуватись НЕ може
+  // (app знищує обʼєкт у deactivate()) — для неї dbgPin()/dbgUnpin().
   SdSource* impl() { return impl_; }
-
+#if DBG_CMDS
+  // M8: закріплення файлового джерела на час консольної DBG-команди (виправлення use-after-free). nullptr — USB неактивне.
+  // Кожен успішний dbgPin() — парний dbgUnpin(). deactivate() не знищує закріплений обʼєкт: чекає до kDbgPinWaitMs, далі знищить
+  // відкладено (reap() з idleLoop/activate). Лише діагностичні збірки: у релізі DBG немає й цього коду немає.
+  SdSource* dbgPin();
+  void dbgUnpin() { pins_.unpin(); }
+#endif
  private:
   UsbMedia& media_;
   Mp3Player& dec_;
   SdSource* impl_ = nullptr;  // heap: від activate() до deactivate()
+#if DBG_CMDS
+  void setImpl(SdSource* p);  // зміна impl_ — під тією ж критичною секцією, що й dbgPin()
+  bool reap();                // true — відкладеного обʼєкта немає (знищено зараз або й не було)
+  DbgPins pins_;
+  SdSource* zombie_ = nullptr;  // деактивований, але ще закріплений консоллю: знищується, коли піни відпущено
+#endif
   bool shuf_ = false;
   bool scope_ = false;  // M7b
   uint8_t rep_ = 0;

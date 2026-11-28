@@ -51,7 +51,9 @@ void sendItem(const TxItem& it) {
   uint32_t t0 = micros();
   Serial1.write((const uint8_t*)it.data, it.len);
   uint32_t t1 = micros();
+#if DBG_CMDS  // M8: у релізі кадри в UART0 не дублюються (скрипти m5c6/m4c3 читають STATE саме з цього дзеркала — лише діагностичні env)
   Log::line("TX ", it.data + 1, it.len - 5);  // дзеркало в UART0 без '$' і '*XX'
+#endif
   uint32_t t2 = micros();
   if (t2 - t0 > s_txMaxUs) s_txMaxUs = t2 - t0;
   if (t2 - t1 > s_mirrorMaxUs) s_mirrorMaxUs = t2 - t1;

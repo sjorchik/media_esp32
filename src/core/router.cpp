@@ -46,8 +46,13 @@ void Router::dispatch(char* body, Origin o) {
   LOGD(TAG, "%s: %s (арг=%u)", o == Origin::Link ? "S3" : "UART0", m.name, (unsigned)m.argc);
 
   if (!strcmp(m.name, "DBG")) {  // лише з UART0
+#if DBG_CMDS
     if (o == Origin::Console) DebugCmds::handle(m);
     else Events::err(proto::errc::kUnknownCmd, m.name);
+#else
+    // M8 реліз: DBG-команд немає. З UART0 — повна тиша («не відповідає»); з UART1 (S3) — як і раніше ERR,unknown_cmd (контракт не змінено).
+    if (o != Origin::Console) Events::err(proto::errc::kUnknownCmd, m.name);
+#endif
     return;
   }
 

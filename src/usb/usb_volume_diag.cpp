@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if ENABLE_USB_CH376
+#if ENABLE_USB_CH376 && DBG_CMDS
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -41,14 +41,28 @@ void memLine(const char* when) {
        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), pcTaskGetName(nullptr), (unsigned)hw);
 }
 
-bool needVol() {
-  if (UsbVolume::get().isOpen()) return true;
+// M8: консоль працює в іншій задачі, ніж app, який знищує том у deactivate(). Кожна команда закріплює том (dbgPin) на весь свій час;
+// немає обʼєкта → короткий рядок «DBG,usb,inactive» без аварії. create — лише для mount (ручне монтування без USB-джерела).
+struct PinGuard {
+  UsbVolume* v;
+  explicit PinGuard(bool create = false) : v(UsbVolume::dbgPin(create)) {
+    if (!v) LOGW(TAG, "DBG,usb,inactive");
+  }
+  ~PinGuard() {
+    if (v) UsbVolume::dbgUnpin();
+  }
+  PinGuard(const PinGuard&) = delete;
+  PinGuard& operator=(const PinGuard&) = delete;
+};
+
+bool needVol(UsbVolume& v) {
+  if (v.isOpen()) return true;
   LOGW(TAG, "том не відкрито: спершу DBG,usb,mount");
   return false;
 }
 
-void goneLine() {
-  if (!UsbVolume::get().present())
+void goneLine(UsbVolume& v) {
+  if (!v.present())
     LOGW(TAG, "пристрій ВІДСУТНІЙ (флешку витягнуто або збій): DBG,usb,umount, після повернення — DBG,usb,mount");
 }
 
@@ -71,8 +85,7 @@ void logName(const char* head, const char* name) {
 }
 
 // ---- mount / umount ----
-void cmdMount() {
-  UsbVolume& v = UsbVolume::get();
+void cmdMount(UsbVolume& v) {
   memLine("до open");
   UsbVolInfo r;
   if (!v.open(r)) {
@@ -87,8 +100,7 @@ void cmdMount() {
   memLine("після open");
 }
 
-void cmdUmount() {
-  UsbVolume& v = UsbVolume::get();
+void cmdUmount(UsbVolume& v) {
   memLine("до close");
   const uint32_t t0 = millis();
   v.close();
@@ -111,13 +123,13 @@ void lsCb(const UsbDirEntry& e, void* c) {
   else logName(head, e.name);
 }
 
-void cmdVls(const char* dir, uint32_t n) {
-  if (!needVol()) return;
+void cmdVls(UsbVolume& v, const char* dir, uint32_t n) {
+  if (!needVol(v)) return;
   memLine("до vls");
   LsCtx x;
   uint32_t cnt = 0;
   bool more = false;
-  const UsbLsRes r = UsbVolume::get().listDir(dir, n, lsCb, &x, cnt, more);
+  const UsbLsRes r = v.listDir(dir, n, lsCb, &x, cnt, more);
   switch (r) {
     case UsbLsRes::Ok:
       LOGI(TAG, "vls %s: записів %u (каталогів %u, файлів %u)%s", dir, (unsigned)cnt, (unsigned)x.dirs, (unsigned)x.files,
@@ -125,7 +137,7 @@ void cmdVls(const char* dir, uint32_t n) {
       break;
     case UsbLsRes::OpenFail: LOGW(TAG, "vls: каталог '%s' не відкрито", dir); break;
     case UsbLsRes::NotDir: LOGW(TAG, "vls: '%s' — не каталог", dir); break;
-    case UsbLsRes::Gone: goneLine(); break;
+    case UsbLsRes::Gone: goneLine(v); break;
     case UsbLsRes::NoMemory: LOGW(TAG, "vls: немає памʼяті"); break;
     case UsbLsRes::NoVolume: break;
   }
@@ -133,9 +145,8 @@ void cmdVls(const char* dir, uint32_t n) {
 }
 
 // ---- vread ----
-void cmdVread(const char* path, uint32_t kb) {
-  if (!needVol()) return;
-  UsbVolume& v = UsbVolume::get();
+void cmdVread(UsbVolume& v, const char* path, uint32_t kb) {
+  if (!needVol(v)) return;
   UsbFileReader& rd = v.reader();
   uint8_t* buf = static_cast<uint8_t*>(malloc(kUsbIoChunk));
   if (!buf) {
@@ -143,17 +154,19 @@ void cmdVread(const char* path, uint32_t kb) {
     return;
   }
   memLine("до vread");
-  v.blockDev()->disk().resetStats();
+  v.dbgResetStats();
   if (!rd.open(path)) {
     LOGW(TAG, "vread: файл '%s' не відкрито", path);
-    goneLine();
+    goneLine(v);
     free(buf);
     return;
   }
   const uint64_t want = (uint64_t)kb * 1024ull;
   const uint32_t target = want > rd.size() ? rd.size() : (uint32_t)want;
+  UsbVolume::DbgSnap sn;
+  v.dbgSnap(sn);  // знімок під мʼютексом: openInfo()/blockDev() після close() з app були б nullptr
   LOGI(TAG, "vread: %u Б із %u, шматок %u Б, %u Бод", (unsigned)target, (unsigned)rd.size(), (unsigned)kUsbIoChunk,
-       (unsigned)v.openInfo()->baud);
+       (unsigned)sn.baud);
   uint32_t got = 0, k = 0, mn = 0xFFFFFFFFu, mx = 0, sum = 0;
   bool cut = false;
   const uint32_t t0 = micros();
@@ -180,38 +193,40 @@ void cmdVread(const char* path, uint32_t kb) {
   LOGI(TAG, "vread: %u Б за %u мс = %u.%u КБ/с%s, шматків %u", (unsigned)got, (unsigned)(tot / 1000u), (unsigned)(k10 / 10u),
        (unsigned)(k10 % 10u), cut ? " (ПЕРЕРВАНО за стелею часу)" : "", (unsigned)k);
   LOGI(TAG, "vread: час шматка мін/сер/макс %u/%u/%u мкс", (unsigned)(k ? mn : 0), (unsigned)(k ? sum / k : 0), (unsigned)mx);
-  const BlockDevStats& s = v.blockDev()->stats();
+  UsbVolume::DbgSnap s;
+  v.dbgSnap(s);
   LOGI(TAG, "vread: блоковий пристрій: викликів %u, секторів %u, команд %u, збоїв %u; записів SdFat %u", (unsigned)s.calls,
-       (unsigned)s.sectors, (unsigned)s.cmds, (unsigned)s.errors, (unsigned)v.sdDevice()->writeAttempts());
+       (unsigned)s.sectors, (unsigned)s.cmds, (unsigned)s.errors, (unsigned)s.writes);
   if (bad || (got < target && !cut)) {
     LOGW(TAG, "vread: ПОМИЛКА читання на %u Б", (unsigned)got);
-    goneLine();
+    goneLine(v);
   }
   free(buf);
   memLine("після vread");
 }
 
 // ---- vseq ----
-void cmdVseq(const char* path, uint32_t kb) {
-  if (!needVol()) return;
-  UsbVolume& v = UsbVolume::get();
+void cmdVseq(UsbVolume& v, const char* path, uint32_t kb) {
+  if (!needVol(v)) return;
   UsbFileReader& rd = v.reader();
   uint8_t* buf = static_cast<uint8_t*>(malloc(kCh376SeqChunk));
   if (!buf) {
     LOGW(TAG, "vseq: немає памʼяті");
     return;
   }
-  v.blockDev()->disk().resetStats();
+  v.dbgResetStats();
   if (!rd.open(path)) {
     LOGW(TAG, "vseq: файл '%s' не відкрито", path);
-    goneLine();
+    goneLine(v);
     free(buf);
     return;
   }
   const uint64_t want = kb == 0 ? (uint64_t)rd.size() : (uint64_t)kb * 1024ull;
   const uint32_t target = want > rd.size() ? rd.size() : (uint32_t)want;
+  UsbVolume::DbgSnap sn;
+  v.dbgSnap(sn);
   LOGI(TAG, "vseq %s: %u Б, шматок %u Б / %u мкс (≈40 КБ/с), %u Бод, ≈%u с", path, (unsigned)target, (unsigned)kCh376SeqChunk,
-       (unsigned)kCh376SeqPeriodUs, (unsigned)v.openInfo()->baud, (unsigned)((uint64_t)target / kCh376SeqChunk * kCh376SeqPeriodUs / 1000000u));
+       (unsigned)kCh376SeqPeriodUs, (unsigned)sn.baud, (unsigned)((uint64_t)target / kCh376SeqChunk * kCh376SeqPeriodUs / 1000000u));
   uint32_t got = 0, k = 0, worst = 0, sum = 0, over = 0, late = 0, nextRep = 30000;
   int32_t maxLag = 0;
   bool cut = false;
@@ -250,7 +265,8 @@ void cmdVseq(const char* path, uint32_t kb) {
   const uint32_t tot = (uint32_t)(micros() - t0);
   const bool bad = rd.failed();
   rd.close();
-  const BlockDevStats& s = v.blockDev()->stats();
+  UsbVolume::DbgSnap s;
+  v.dbgSnap(s);
   LOGI(TAG, "vseq: шматків %u, %u Б за %u мс%s", (unsigned)k, (unsigned)got, (unsigned)(tot / 1000u), cut ? " (ПЕРЕРВАНО за стелею часу)" : "");
   LOGI(TAG, "vseq: читання шматка сер/макс %u/%u мкс (період %u), довших за період: %u", (unsigned)(k ? sum / k : 0), (unsigned)worst,
        (unsigned)kCh376SeqPeriodUs, (unsigned)over);
@@ -260,7 +276,7 @@ void cmdVseq(const char* path, uint32_t kb) {
        (unsigned)s.cmds, (unsigned)(k ? s.cmds / k : 0), (unsigned)(k ? (s.cmds * 100u / k) % 100u : 0));
   if (bad || (got < target && !cut)) {
     LOGW(TAG, "vseq: ПОМИЛКА читання на %u Б", (unsigned)got);
-    goneLine();
+    goneLine(v);
   } else {
     LOGI(TAG, "vseq: потік 40 КБ/с %s", (maxLag <= (int32_t)kCh376SeqLagOkUs && !cut) ? "ТРИМАЄТЬСЯ" : "НЕ ТРИМАЄТЬСЯ");
   }
@@ -268,9 +284,9 @@ void cmdVseq(const char* path, uint32_t kb) {
 }
 
 // ---- vtag ----
-void cmdVtag(const char* path) {
-  if (!needVol()) return;
-  UsbFileReader& rd = UsbVolume::get().reader();
+void cmdVtag(UsbVolume& v, const char* path) {
+  if (!needVol(v)) return;
+  UsbFileReader& rd = v.reader();
   // Скретч, теги й діагностика — одним блоком heap (на стеку їх нема).
   constexpr size_t kScr = Id3::kId3ScratchMin;
   uint8_t* scr = static_cast<uint8_t*>(malloc(kScr));
@@ -280,7 +296,7 @@ void cmdVtag(const char* path) {
     LOGW(TAG, "vtag: немає памʼяті");
   } else if (!rd.open(path)) {
     LOGW(TAG, "vtag: файл '%s' не відкрито", path);
-    goneLine();
+    goneLine(v);
   } else {
     tags->clear();
     const uint32_t t0 = micros();
@@ -294,7 +310,7 @@ void cmdVtag(const char* path) {
     logName("vtag: альбом: ", tags->album);
     if (rd.failed()) {
       LOGW(TAG, "vtag: помилка читання");
-      goneLine();
+      goneLine(v);
     }
     rd.close();
   }
@@ -314,17 +330,17 @@ bool UsbVolDiag::handle(const proto::Msg& m) {
   const char* s = m.args[1];
   if (!strcasecmp(s, "mount")) {
     if (m.argc != 2) usage();
-    else cmdMount();
+    else if (PinGuard pg(true); pg.v) cmdMount(*pg.v);
   } else if (!strcasecmp(s, "umount")) {
     if (m.argc != 2) usage();
-    else cmdUmount();
+    else if (PinGuard pg; pg.v) cmdUmount(*pg.v);
   } else if (!strcasecmp(s, "vls")) {
     long n = (long)kUsbLsDef;
     if (m.argc > 4 || (m.argc == 4 && (!toLong(m.args[3], n) || n < 1 || n > (long)kUsbLsMax))) {
       LOGW(TAG, "DBG,usb,vls[,<каталог>[,N 1..%u]]", (unsigned)kUsbLsMax);
       return true;
     }
-    cmdVls(m.argc >= 3 ? m.args[2] : "/", (uint32_t)n);
+    if (PinGuard pg; pg.v) cmdVls(*pg.v, m.argc >= 3 ? m.args[2] : "/", (uint32_t)n);
   } else if (!strcasecmp(s, "vread") || !strcasecmp(s, "vseq")) {
     const bool seq = !strcasecmp(s, "vseq");
     long kb = (long)(seq ? kUsbSeqKbDef : kUsbReadKbDef);
@@ -332,15 +348,17 @@ bool UsbVolDiag::handle(const proto::Msg& m) {
       LOGW(TAG, "DBG,usb,%s,<шлях>[,<КБ %d..%u>]", s, seq ? 0 : 1, (unsigned)kUsbKbMax);
       return true;
     }
-    if (seq) cmdVseq(m.args[2], (uint32_t)kb);
-    else cmdVread(m.args[2], (uint32_t)kb);
+    if (PinGuard pg; pg.v) {
+      if (seq) cmdVseq(*pg.v, m.args[2], (uint32_t)kb);
+      else cmdVread(*pg.v, m.args[2], (uint32_t)kb);
+    }
   } else if (!strcasecmp(s, "vtag")) {
     if (m.argc != 3) usage();
-    else cmdVtag(m.args[2]);
+    else if (PinGuard pg; pg.v) cmdVtag(*pg.v, m.args[2]);
   } else {
     return false;
   }
   return true;
 }
 
-#endif  // ENABLE_USB_CH376
+#endif  // ENABLE_USB_CH376 && DBG_CMDS

@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if ENABLE_USB_CH376
+#if ENABLE_USB_CH376 && DBG_CMDS
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -122,4 +122,4 @@ bool handle(const proto::Msg& m) {
 
 }  // namespace UsbPresDiag
 
-#endif  // ENABLE_USB_CH376
+#endif  // ENABLE_USB_CH376 && DBG_CMDS
