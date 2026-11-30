@@ -16,6 +16,10 @@ FAIL — функціональні помилки (STATE, перезавант�
   heap  : пороги залежать від стану джерела (sd/off free>=20 КБ; bt з телефоном free>=15 КБ; для всіх largest>=12 КБ);
           витік = free монотонно падає на >=3 послідовних контрольних точках одного ключа і сумарно >=2048 Б;
   стеки : мінімальний вільний запас будь-якої задачі < 1024 Б.
+  min_free : M9: окремо (а) мінімум free, спостережений у контрольних точках (після --cp-delay, інформативно) і (б) min_free пристрою
+          за весь прогін (глобальний мінімум з DBG,heap, знятого наприкінці); FAIL, якщо (б) < --min-free-floor
+          (типово 8192 з USB, 9000 з --no-usb). (а) лише про усталені стани й завжди вище за (б): піки при перемиканні
+          (старт BT, монтування USB) у контрольні точки не потрапляють.
 INFO (не впливає на код виходу): одиничні просідання heap, просідання стеків відносно прогрітої бази (>128 Б).
 Контрольна точка чекає --cp-delay (2,5 с) перед DBG,heap; --idle-tail N додає точку heap після N с спокою в off.
 Довший тренд: --cycles 300 (контрольні точки кожні 10 циклів). Перевірка правил без заліза: --selftest.
@@ -190,6 +194,26 @@ def parse_decode(lines):
 
 
 # ---------------------------------------------------------------- оцінка heap/стеків (M5c6b, чисті функції)
+MIN_FREE_FLOOR_USB = 8192    # M9: бази min_free USB-збірки 9 056…9 692 (M8)
+MIN_FREE_FLOOR_NO_USB = 9000  # M9: бази без USB 10 320…10 688 (M8)
+
+
+def min_free_floor_from_args(a):
+    """Поріг глобального min_free пристрою: --min-free-floor, інакше 8192 (прогін з USB) або 9000 (--no-usb)."""
+    if getattr(a, "min_free_floor", None) is not None:
+        return a.min_free_floor
+    return MIN_FREE_FLOOR_NO_USB if getattr(a, "no_usb", False) else MIN_FREE_FLOOR_USB
+
+
+def eval_min_free(min_free_dev, floor):
+    """M9: (FAIL-рядки) для глобального min_free пристрою (esp_get_minimum_free_heap_size за весь час від старту)."""
+    if min_free_dev is None:
+        return ["min_free пристрою невідомий (жодного DBG,heap)"]
+    if min_free_dev < floor:
+        return ["min_free пристрою %d Б < %d Б (поріг --min-free-floor)" % (min_free_dev, floor)]
+    return []
+
+
 def thresholds_from_args(a):
     """Збирає використані пороги в один словник (друкується в підсумку)."""
     return {
@@ -202,6 +226,7 @@ def thresholds_from_args(a):
         "leak_step_min": a.leak_step_min,  # мінімальне падіння одного кроку, щоб він рахувався в серії (відсікає шум)
         "leak_recover": a.leak_recover,    # серія не витік, якщо пізніше free повернувся до старту серії з цим допуском
         "info": a.heap_drift,              # поріг INFO для одиничного просідання free між точками одного ключа
+        "min_free_floor": min_free_floor_from_args(a),  # M9: FAIL, якщо глобальний min_free пристрою нижчий
         "stack_min": a.stack_min,          # FAIL, якщо мін. вільно < цього
         "stack_tol": a.stack_tol,          # INFO, якщо просідання від бази > цього
     }
@@ -331,6 +356,31 @@ def run_selftest(args):
             print("      FAIL: " + x)
         for x in i:
             print("      INFO: " + x)
+    # M9: глобальний min_free пристрою і вибір типового порогу
+    class _A:  # мінімальний замінник argparse.Namespace
+        def __init__(self, no_usb, floor=None):
+            self.no_usb, self.min_free_floor = no_usb, floor
+
+    mcases = [
+        ("min_free 9056 (база USB), поріг USB 8192 → PASS", 9056, min_free_floor_from_args(_A(False)), 8192, False),
+        ("min_free 8100 < 8192 (USB) → FAIL", 8100, min_free_floor_from_args(_A(False)), 8192, True),
+        ("min_free 10320 (база без USB), поріг 9000 → PASS", 10320, min_free_floor_from_args(_A(True)), 9000, False),
+        ("min_free 8900 < 9000 (--no-usb) → FAIL", 8900, min_free_floor_from_args(_A(True)), 9000, True),
+        ("явний --min-free-floor 9500 перекриває типовий (USB, 9056) → FAIL", 9056, min_free_floor_from_args(_A(False, 9500)), 9500, True),
+        ("min_free невідомий → FAIL", None, 8192, 8192, True),
+    ]
+    for title, val, floor, want_floor, want_fail in mcases:
+        f = eval_min_free(val, floor)
+        ok = floor == want_floor and bool(f) == want_fail
+        bad += not ok
+        print("[%s] %s | поріг=%d FAIL=%d" % ("ok" if ok else "НЕВІРНО", title, floor, len(f)))
+        for x in f:
+            print("      FAIL: " + x)
+    # приклад M8: 17808 — це free спостережений у усталеному BT+телефон, а не min_free; жодного FAIL
+    f = eval_min_free(9056, th["min_free_floor"])
+    ok = not f and th["min_free_floor"] == 8192
+    bad += not ok
+    print("[%s] типовий поріг з аргументів (USB) = %d, min_free 9056 → без FAIL" % ("ok" if ok else "НЕВІРНО", th["min_free_floor"]))
     print("САМОТЕСТ: %s" % ("УСПІХ" if not bad else "ПРОВАЛ (%d)" % bad))
     return 1 if bad else 0
 
@@ -730,7 +780,14 @@ class Stress:
         rows, hf, hi = eval_heap(self.heap, th)
         fails += hf
         infos = list(hi)
-        min_free_dev = min([s["minfree"] for s in self.heap] or [0])
+        # M9: глобальний min_free пристрою — з DBG,heap, знятого ПІСЛЯ прогону (він монотонно не зростає від старту;
+        # ловить і піки після останньої контрольної точки); якщо відповіді немає — мінімум по контрольних точках.
+        fin = self.dbg_heap()
+        mf_samples = [s["minfree"] for s in self.heap]
+        if fin:
+            mf_samples.append(fin[2])
+        min_free_dev = min(mf_samples) if mf_samples else None
+        fails += eval_min_free(min_free_dev, th["min_free_floor"])
         min_free_obs = min([s["free"] for s in self.heap] or [0])
         min_larg_obs = min([s["largest"] for s in self.heap] or [0])
         if not self.heap:
@@ -753,8 +810,9 @@ class Stress:
         L("Heap по джерелах (Б):  ключ        n   free_base free_min dFree | largest_base largest_min dLargest")
         for r in rows:
             L("   %-12s %3d %10d %8d %6d | %12d %11d %8d" % r)
-        L("   мін. спостережений free=%d, largest=%d; min_free пристрою=%d (за весь час роботи, лише інформативно)" % (
-            min_free_obs, min_larg_obs, min_free_dev))
+        L("   (а) мін. спостережений у станах (контрольні точки, усталений heap; НЕ min_free): free=%d, largest=%d" % (min_free_obs, min_larg_obs))
+        L("   (б) min_free пристрою за весь прогін (DBG,heap наприкінці): %s, поріг %d → %s" % (
+            min_free_dev, th["min_free_floor"], "PASS" if min_free_dev is not None and min_free_dev >= th["min_free_floor"] else "FAIL"))
         L("underrun (decode, зразків %d): макс. %s; write_timeout макс. %s" % (
             len(self.under), max(self.under) if self.under else "н/д", max(self.wto) if self.wto else "н/д"))
         L("Стеки (мін. вільно, Б):  задача      база  найгірше  просідання")
@@ -865,6 +923,8 @@ def main(argv=None):
                     help="FAIL-поріг heap free для bt без телефону, usb і невідомого стану, Б (за замовч. 15360)")
     ap.add_argument("--largest-min", type=int, default=12288,
                     help="FAIL-поріг heap largest для всіх станів, Б (за замовч. 12288 = 12 КБ)")
+    ap.add_argument("--min-free-floor", dest="min_free_floor", type=int, default=None,
+                    help="FAIL-поріг глобального min_free пристрою за весь прогін, Б (за замовч. 8192 з USB, 9000 з --no-usb)")
     ap.add_argument("--leak-steps", type=int, default=3,
                     help="витік: скільки послідовних просідань free одного ключа (за замовч. 3)")
     ap.add_argument("--leak-bytes", type=int, default=2048,
@@ -912,5 +972,6 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 

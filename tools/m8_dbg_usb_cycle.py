@@ -80,7 +80,7 @@ class Dev:
 
 def selftest():
     ok = True
-    boots, crash, ina = scan_lines(["[10][I][main] медіамодуль WROOM fw=0.3.0 proto=4", "[11][W][usb] DBG,usb,inactive", "STATE,usb,scan,0,0"])
+    boots, crash, ina = scan_lines(["[10][I][main] медіамодуль WROOM fw=1.0.0 proto=4", "[11][W][usb] DBG,usb,inactive", "STATE,usb,scan,0,0"])
     ok &= boots == 1 and not crash and ina == 1
     boots, crash, ina = scan_lines(["Guru Meditation Error: Core 1 panic'ed (LoadProhibited)", "Backtrace: 0x400d..."])
     ok &= boots == 0 and len(crash) == 2
@@ -157,3 +157,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

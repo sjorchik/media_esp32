@@ -539,6 +539,8 @@ static void test_proto_ver_is_4() {
   TEST_ASSERT_EQUAL_STRING("READY", m.name);
   TEST_ASSERT_EQUAL_UINT8(2, m.argc);
   TEST_ASSERT_EQUAL_STRING("4", m.args[1]);
+  TEST_ASSERT_EQUAL_STRING("1.0.0", FW_VERSION);  // M9: фінальна версія прошивки
+  TEST_ASSERT_EQUAL_STRING("1.0.0", m.args[0]);   // READY,1.0.0,4
 }
 
 static void test_parse_ints() {
@@ -926,3 +928,4 @@ int main(int, char**) {
   RUN_TEST(test_parse_flag01);
   return UNITY_END();
 }
+

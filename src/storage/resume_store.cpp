@@ -2,9 +2,14 @@
 
 #include <string.h>
 
+#include "config.h"
 #include "storage/boot_guard_store.h"
 #include "storage/nvs_store.h"
 #include "util/log.h"
+
+#if DBG_CMDS
+#include "esp_timer.h"  // M9: лише діагностичний вимір тривалості запису (у релізі не підключається)
+#endif
 
 namespace {
 
@@ -61,7 +66,14 @@ bool ResumeStore::save(Src s, const char* path, uint32_t off, uint32_t ms) {
   }
   uint32_t crc = blobCrc(s_buf, n);
   if (s_have[i] && s_crc[i] == crc) return true;  // не змінилось — флеш не чіпаємо
-  if (!NvsStore::putBlob(kKeys[i], s_buf, n)) {
+#if DBG_CMDS
+  const int64_t tw0 = esp_timer_get_time();  // M9: tools/m9_longplay.py звіряє цей рядок із розривами TIME; у релізі коду немає
+#endif
+  const bool wrote = NvsStore::putBlob(kKeys[i], s_buf, n);
+#if DBG_CMDS
+  LOGI(TAG, "nvs_write key=%s ok=%d n=%u dur_us=%u", kKeys[i], wrote ? 1 : 0, (unsigned)n, (unsigned)(esp_timer_get_time() - tw0));
+#endif
+  if (!wrote) {
     s_have[i] = false;  // стан NVS невідомий — наступна спроба напише знову
     LOGW(TAG, "%s: помилка запису в NVS (%u Б)", kKeys[i], (unsigned)n);
     return false;
@@ -78,4 +90,5 @@ bool ResumeStore::erase(Src s) {
   if (!ok) LOGW(TAG, "%s: не вдалося стерти", kKeys[i]);
   return ok;
 }
+
 

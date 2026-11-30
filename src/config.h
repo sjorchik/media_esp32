@@ -21,7 +21,7 @@
 //  BT-колбеки (інші задачі) лише кладуть події в Inbox під spinlock; решту робить app.
 // ============================================================
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "1.0.0"  // M9: єдине місце версії прошивки (READY,<fw>,<proto>; банер релізу додає суфікс -release)
 inline constexpr int kProtoVer = 4;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,)
 
 // ---- M7b: типові значення налаштувань, що зберігаються в NVS (set_v1, формат v2) ----
@@ -494,3 +494,4 @@ inline constexpr int kPrioDecoder = 5;   // нижче за audio (6), вище 
 
 // ---- Діагностика ----
 inline constexpr uint32_t kDiagPeriodMs = 60000;
+
