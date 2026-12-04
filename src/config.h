@@ -44,6 +44,12 @@ inline constexpr uint8_t kAutostartDefault = 1;  // AUTOSTART: 1 = після з
 #ifndef HEAP_PROBE
 #define HEAP_PROBE 0
 #endif
+// M9b/A: RSM_TIMING_LOG=1 — рядок «[rsm] nvs_write key=… ok=… n=… dur_us=…» на кожен запис резюме (лише діагностика, потрібна tools/m9_longplay.py).
+// Типово 0: стрес на esp32dev_usb іде з тим самим кодом шляху запису, що й M8 (вимір сам не додає навантаження на UART0 під час запису в NVS).
+// 1 — лише env esp32dev_usb_longplay. Без DBG_CMDS (реліз) рядка немає за будь-якого значення.
+#ifndef RSM_TIMING_LOG
+#define RSM_TIMING_LOG 0
+#endif
 // Назва збірки для стартового банера (лише реліз): -DBUILD_ID=esp32dev_usb_release (токен без лапок)
 #define BUILD_STR_(x) #x
 #define BUILD_STR(x) BUILD_STR_(x)
@@ -399,6 +405,25 @@ inline constexpr uint32_t kUsbPreActivateFreeHeap = 18000;                      
 inline constexpr uint32_t kUsbBtSettleMaxMs = 4500;                           // M4c3: BT→USB: чекати, поки BT-лінк (реконект/розрив) заспокоїться; пік підключення ≈10–14 КБ не має збігатись із відкриттям USB
 inline constexpr uint32_t kUsbPreActivateWaitMs = 4000;                        // ...але не довше (потім активуємо як є; кеш скану адаптується до heap)
 inline constexpr uint32_t kUsbScanHeapHyst = 2048;                              // запас при розширенні кешу (гістерезис, щоб не гойдатись)
+// M9b/B: стискати кеш секторів ВЖЕ при free < kUsbScanHeapReserve + kUsbScanShrinkGuard, а не на самій межі резерву: реакція (loop ≈ 15–60 мс) не має
+// починатись на 8 КБ, бо пік BT-реконекту (≈10–14 КБ за десятки мс) ще встигає штовхнути глобальний min_free нижче 8 КБ.
+inline constexpr uint32_t kUsbScanShrinkGuard = 2048;
+// M9b/B: запас під підключення телефона ПІД ЧАС скану (BT неактивний, але телефон підключається попри non-connectable). Журнал виділень
+// (esp32dev_usb_heaptrace, m5c5 seed 2, велика флешка) показав: BTU_TASK виділяє 4096 + 660 Б (+90 Б btCon) = 4 846 Б, free 11 476 → 6 688 Б,
+// min_free 6 644. Резерв кешу скану = kUsbScanHeapReserve + kUsbScanBtSpike: кеш стискається раніше, і після підключення телефона free лишається ≥ 8192.
+// ВИМІРЯНА ЦІНА резерву 5120 Б (m5c5 seed 2, велика флешка): прогін 1960 с замість ≈900 с, 47 циклів із 300 FAIL (було 0), а min_free не зріс
+// (7 744 Б, фаза usb-ostep, не скан). Тому за замовчуванням 0 (резерв вимкнено); механізм лишено параметричним для дешевшого способу.
+inline constexpr uint32_t kUsbScanBtSpike = 0;
+// M9b/B: перед відкриттям USB (BT→USB) чекати «тиші» BT-лінку: не менше стільки мс від останньої події підключення/розриву/спроби (і linkBusy()==0).
+// Причина (m5c5 300 циклів з телефоном): через 6 мс після BT,disconnected відкриття USB стартувало, а BT-стек ще розбирав зʼєднання → короткий пік ≈11 КБ,
+// min_free 4 352 Б. Без телефона (BT вимкнений на телефоні) min_free 15 252, без BT у пулі 16 200. Очікування — у межах kUsbBtSettleMaxMs.
+// M9b/B: кеш секторів скану стартує непорожнім і росте лише коли BT-лінк спокійний (не conn/connecting) не менше цього часу: реконект телефона ПІД ЧАС
+// скану (BT неактивний, але телефон може підключитись) дає той самий пік ≈10–14 КБ, а kUsbBtQuietMs перечікує лише момент перед відкриттям.
+inline constexpr uint32_t kUsbScanGrowCalmMs = 2000;
+inline constexpr uint32_t kUsbBtQuietMs = 1500;
+static_assert(kUsbBtQuietMs < kUsbBtSettleMaxMs, "kUsbBtQuietMs має вкладатись у kUsbBtSettleMaxMs");
+// M9b/B: ім'я довше за стільки байтів у скані USB/SD → мітка HeapPhase::ScanLfn (довгі LFN), щоб побачити, чи вони дають мінімум.
+inline constexpr size_t   kHeapLfnMarkLen = 128;
 inline constexpr uint32_t kUsbScanCacheMetaBytes = 400;                        // службова частина кешу (теги, «тінь», бітова карта, обʼєкти)
 inline constexpr uint32_t kScanFastWaitTicks = 1;                              // очікування черги команд app під час скану USB, тіків (замість ≈10 мс)
 inline constexpr uint32_t kHeapSamplePeriodMs = 200;                           // період семплювання heap під час скану (DBG,heap,phases)
@@ -455,7 +480,7 @@ inline constexpr bool     kId3C1ForcesCp1251 = true;   // наявність б�
 inline constexpr size_t   kId3DbgRaw = 12;             // скільки сирих байтів показує DBG,tag
 
 // ---- Резюме треку й позиції (M5b1) ----
-inline constexpr uint32_t kResumeSaveMs = 10000;       // період запису позиції під час play
+inline constexpr uint32_t kResumeSaveMs = 30000;       // M9b/D: період запису позиції під час play (було 10 с; M9b/D виміряно на залізі: 63–65 записів за 30 хв замість ≈180, але underrun не змінився: USB 26/год проти 22, SD 6 проти 8; pause/stop/зміна треку й джерела пишуть як раніше)
 inline constexpr uint32_t kResumeMinStepBytes = 128;   // періодичний запис лише якщо зсув змінився ≥ цього (≈ один кадр MP3)
 inline constexpr uint32_t kResumeTailGuard = 4096;     // зсув ближче до кінця файлу ігнорується (трек з початку)
 inline constexpr uint32_t kResumeTailMs = 3000;        // M5c6: резюме ближче за стільки мс до кінця треку (або за кінцем файлу) → трек з початку
@@ -494,4 +519,13 @@ inline constexpr int kPrioDecoder = 5;   // нижче за audio (6), вище 
 
 // ---- Діагностика ----
 inline constexpr uint32_t kDiagPeriodMs = 60000;
+
+// ---- M9b/C: обмежені очікування в задачі app (раніше portMAX_DELAY) ----
+inline constexpr uint32_t kLogLockWaitMs = 1000;      // Log: мʼютекс UART0; не взято → рядок відкидається (лічильник), app не стоїть
+inline constexpr uint32_t kNvsLockWaitMs = 3000;      // NvsStore: мʼютекс; не взято → операція повертає false (запис повториться, читання = «немає»)
+inline constexpr uint32_t kAudioUnmuteRetryWaitMs = 100;  // повтор unmute() з циклу app: коротке очікування мʼютекса, щоб app не стояла
+inline constexpr uint32_t kAudioUnmuteRetryGapMs = 250;   // пауза між повторами
+inline constexpr uint8_t  kAudioUnmuteRetryMax = 5;       // скільки повторів; далі здаємось (DAC лишається замʼюченим до наступної зміни стану/треку)
+inline constexpr uint32_t kAudioUnmuteLockWaitMs = 2000;  // AudioOut::unmute(): мʼютекс, коли DAC ще замʼючений (див. примітку в audio_out.cpp)
+
 

@@ -39,17 +39,33 @@ bool Ch376BlockDev::cacheOpen(uint8_t slots, uint8_t readAhead) {
   return true;
 }
 
+// M9b/B: порядок «звільнити старий → виділити новий». Раніше новий кеш виділявся ДО звільнення старого, тож при стисненні під тиском heap
+// (скан + пік BT-реконекту) пік зростав на вартість нового кешу (напр. 8→4: ще ≈2,4 КБ саме тоді, коли free < 10 КБ). Вміст кешу при зміні
+// розміру і так не переноситься (новий порожній), тож нічого не втрачається, крім коротшої миті без кеша. Лічильники переносяться.
+// false — новий розмір не виділився: намагаємось повернути попередній (він щойно звільнений, тож місце є); якщо й це не вдалось — кеша немає
+// (читання йдуть без нього). Для зменшення false практично неможливий.
 bool Ch376BlockDev::cacheResize(uint8_t slots, uint8_t readAhead) {
+  SectorCacheStats keep;
+  uint8_t oldSlots = 0, oldRa = 1;
+  const bool had = cache_ != nullptr;
+  if (cache_) {
+    keep = cache_->stats();
+    oldSlots = cache_->slots();
+    oldRa = cache_->readAhead();
+  }
+  delete cache_;
+  cache_ = nullptr;
   SectorCache* c = new (std::nothrow) SectorCache;
   if (!c) return false;
-  if (!c->open(slots, readAhead)) {
-    delete c;
-    return false;
+  const bool ok = c->open(slots, readAhead);
+  const bool back = !ok && had && c->open(oldSlots, oldRa);  // відкат на той самий обʼєкт: open() при невдачі себе чистить
+  if (ok || back) {
+    c->restoreStats(keep);
+    cache_ = c;
+  } else {
+    delete c;  // кеша не було (або й відкат не вдався) — і не стає
   }
-  if (cache_) c->restoreStats(cache_->stats());
-  delete cache_;
-  cache_ = c;
-  return true;
+  return ok;
 }
 
 void Ch376BlockDev::cacheClose() {
@@ -119,4 +135,5 @@ bool Ch376BlockDev::fetch(uint32_t sector, uint8_t* dst, size_t n) {
 }
 
 #endif  // ENABLE_USB_CH376
+
 

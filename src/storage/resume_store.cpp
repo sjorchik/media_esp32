@@ -7,8 +7,8 @@
 #include "storage/nvs_store.h"
 #include "util/log.h"
 
-#if DBG_CMDS
-#include "esp_timer.h"  // M9: лише діагностичний вимір тривалості запису (у релізі не підключається)
+#if DBG_CMDS && RSM_TIMING_LOG
+#include "esp_timer.h"  // M9: лише діагностичний вимір тривалості запису; M9b/A: лише при RSM_TIMING_LOG=1 (env esp32dev_usb_longplay)
 #endif
 
 namespace {
@@ -66,11 +66,11 @@ bool ResumeStore::save(Src s, const char* path, uint32_t off, uint32_t ms) {
   }
   uint32_t crc = blobCrc(s_buf, n);
   if (s_have[i] && s_crc[i] == crc) return true;  // не змінилось — флеш не чіпаємо
-#if DBG_CMDS
-  const int64_t tw0 = esp_timer_get_time();  // M9: tools/m9_longplay.py звіряє цей рядок із розривами TIME; у релізі коду немає
+#if DBG_CMDS && RSM_TIMING_LOG
+  const int64_t tw0 = esp_timer_get_time();  // M9: tools/m9_longplay.py звіряє цей рядок із розривами TIME; M9b/A: типово вимкнено, у релізі коду немає
 #endif
   const bool wrote = NvsStore::putBlob(kKeys[i], s_buf, n);
-#if DBG_CMDS
+#if DBG_CMDS && RSM_TIMING_LOG
   LOGI(TAG, "nvs_write key=%s ok=%d n=%u dur_us=%u", kKeys[i], wrote ? 1 : 0, (unsigned)n, (unsigned)(esp_timer_get_time() - tw0));
 #endif
   if (!wrote) {
@@ -90,5 +90,6 @@ bool ResumeStore::erase(Src s) {
   if (!ok) LOGW(TAG, "%s: не вдалося стерти", kKeys[i]);
   return ok;
 }
+
 
 

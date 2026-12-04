@@ -8,6 +8,7 @@
 #include <esp_system.h>
 #include <stdio.h>
 
+#include "util/heap_trace.h"
 #include "util/log.h"
 #endif
 
@@ -41,6 +42,12 @@ const char* HeapPhase::name(Phase p) {
     case Play: return "play";
     case Deact: return "deact";
     case UsbClose: return "usb-close";
+    case UsbOpenBegin: return "usb-obegin";
+    case UsbOpenStep: return "usb-ostep";
+    case ScanRoot: return "scan-root";
+    case ScanDir: return "scan-dir";
+    case ScanLfn: return "scan-lfn";
+    case ScanCache: return "scan-cache";
     default: return "?";
   }
 }
@@ -116,8 +123,20 @@ void HeapPhase::watch(uint32_t nowMs, const char* ctx) {
   LOGI("heap", "новий min_free %u (було %u); %s; остання фаза %s %u мс тому", (unsigned)mn, (unsigned)s_wMin, ctx ? ctx : "", name(s_lastPh),
        (unsigned)ago);
   s_wMin = mn;
+#if HEAP_TRACE_BIG
+  {  // M9b/B: хто виділяв перед найнижчим free (знімок кільця виділень ≥ 64 Б; найстаріше → найновіше)
+    HeapTraceCore::Entry t[HeapTraceCore::kN];
+    uint32_t lowFree = 0;
+    const uint8_t n = HeapTrace::take(t, &lowFree);
+    for (uint8_t i = 0; i < n; i++)
+      LOGI("heap", "  trace %u/%u: +%u мс розмір %u Б, free після %u Б, задача %s", (unsigned)(i + 1), (unsigned)n, (unsigned)t[i].ms, (unsigned)t[i].size,
+           (unsigned)t[i].freeA, t[i].name);
+    if (n) LOGI("heap", "  trace: найнижчий free після виділення %u Б", (unsigned)lowFree);
+  }
+#endif
 }
 #endif
 #endif
 
 #endif  // !ARDUINO || DBG_CMDS
+

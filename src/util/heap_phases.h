@@ -7,7 +7,7 @@
 // кількість замірів, мінімум вільного heap (free) і мінімум найбільшого вільного блоку (largest), що спостерігались.
 // Заміри — на межах фаз (mark) і періодично під час скану (SdSource, kHeapSamplePeriodMs); без затримок і блокувань.
 // record() — чиста логіка (тестується в native); mark() бере числа з heap_caps і існує лише в Arduino-збірці.
-// Статична памʼять: kN × 12 Б (≈ 0,13 КБ).
+// Статична памʼять: kN × 12 Б (M9b: kN = 17 → ≈ 0,2 КБ; +72 Б до M9).
 namespace HeapPhase {
 
 enum Phase : uint8_t {
@@ -22,6 +22,14 @@ enum Phase : uint8_t {
   Play,       // відтворення (старт треку, періодично)
   Deact,      // деактивація джерела (навколо deactivate)
   UsbClose,   // UsbVolume::close (до і після звільнення)
+  // M9b/B: дрібніші фази (додано В КІНЕЦЬ: значення попередніх не змінились). Лише щоб наступний прогін показав, у якій саме частині
+  // open/скану мінімум; без DBG_CMDS mark() порожній.
+  UsbOpenBegin,  // UsbVolume::openBegin: обʼєкти сеансу (hw, scratch 512 Б, ProbeReport, диск, блочний пристрій) виділено, Serial2 ще ні
+  UsbOpenStep,   // UsbVolume::openStep: кроки відкриття (не частіше раз на 100 мс): Serial2/драйвер, узгодження швидкості, probe
+  ScanRoot,      // Scanner::start: корінь відкрито (початок каталогу)
+  ScanDir,       // Scanner::descend: перехід у підпапку (відкрито ще один FsFile)
+  ScanLfn,       // Scanner::advance: імʼя ≥ kHeapLfnMarkLen байтів (довгий LFN)
+  ScanCache,     // UsbVolume::scanBegin/scanTune: кеш секторів виділено/змінено/віддано
   kN
 };
 
@@ -52,4 +60,5 @@ inline void mark(Phase) {}
 #endif
 
 }  // namespace HeapPhase
+
 

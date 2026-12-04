@@ -60,7 +60,8 @@ class Ch376BlockDev {
   bool cacheOpen(uint8_t slots, uint8_t readAhead);
   void cacheClose();  // звільняє heap (ідемпотентно)
   bool cacheOn() const { return cache_ != nullptr; }
-  // Розширення/зміна розміру кешу без втрати лічильників: новий кеш виділяється ДО звільнення старого; false — лишається старий.
+  // Зміна розміру кешу без втрати лічильників (M9b/B): старий кеш звільняється ДО виділення нового (пік heap = max, не сума); false — новий розмір
+  // не виділився, відновлено попередній (якщо й це не вдалось — кеша немає).
   bool cacheResize(uint8_t slots, uint8_t readAhead);
   uint8_t cacheSlots() const { return cache_ ? cache_->slots() : 0; }
   const SectorCacheStats* cacheStats() const { return cache_ ? &cache_->stats() : nullptr; }
@@ -86,4 +87,5 @@ class Ch376BlockDev {
   SectorCache* cache_ = nullptr;
 #endif
 };
+
 

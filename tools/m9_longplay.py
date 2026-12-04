@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """M9 (п. 3): довге відтворення USB (контроль SD): underrun, розриви TIME і збіг із записами резюме в NVS.
 
-Потрібно: ДІАГНОСТИЧНА збірка (esp32dev_usb; на реліз-збірці немає DBG, скрипт не працює), pyserial,
+Потрібно: ДІАГНОСТИЧНА збірка (M9b/A: pio run -e esp32dev_usb_longplay — лише вона друкує «[rsm] nvs_write»; на esp32dev_usb
+  рядка немає за задумом, на реліз-збірці немає DBG, скрипт не працює), pyserial,
   --ctl COMx : USB-UART адаптер на UART1 модуля (921600; адаптер TX -> GPIO32, RX <- GPIO33, GND), S3 відʼєднано;
   --dbg COMy : штатний USB плати (UART0, 460800), монітор закрито.
   python tools/m9_longplay.py --ctl COMx --dbg COMy [--minutes 30] [--src usb|sd] [--log m9_usb.log]
@@ -15,7 +16,8 @@
   3. Увесь час по UART1: TIME-кадри (розриви > 1,5 с між сусідніми TIME під час play), HB (розрив > 1,5 с, пропуск seq),
      READY посеред прогону і банер завантаження в UART0 (перезавантаження).
   4. По UART0: рядки прошивки «[rsm] nvs_write key=… ok=… n=… dur_us=…» (лише діагностична збірка, M9) — це час кожного
-     запису резюме (rsm_usb / rsm_sd, раз на 10 с під play). Час рядка = час ПІСЛЯ запису.
+     запису резюме (rsm_usb / rsm_sd, раз на kResumeSaveMs = 30 с під play після M9b/D; до M9b було 10 с). Час рядка = час ПІСЛЯ запису.
+     Рядок є лише в env esp32dev_usb_longplay (RSM_TIMING_LOG=1, M9b/A).
 Підсумок: underrun на годину (приріст лічильника за час прогону), кількість і тривалість записів NVS, розриви TIME
 (окремо поруч зі зміною треку), і чи збігаються розриви TIME у часі з записами NVS (допуск ±300 мс; --tol).
 Порогів немає: скрипт лише вимірює (рішення про відкладені записи — за планувальником). Код виходу: 0 — прогін завершено без
@@ -125,7 +127,7 @@ def summarize(d):
         L.append("Записи резюме (рядки прошивки): %d, ключі %s; тривалість мс: p50 %.1f, p95 %.1f, макс %.1f" % (
             len(durs), ", ".join("%s×%d" % kv for kv in sorted(keys.items())) or "?", pctl(durs, 0.5), pctl(durs, 0.95), max(durs)))
     else:
-        L.append("Записи резюме: рядків «[rsm] nvs_write» не бачено (прошивка без M9-рядка або реліз? резюме не пишеться?)")
+        L.append("Записи резюме: рядків «[rsm] nvs_write» не бачено (збірка не esp32dev_usb_longplay: RSM_TIMING_LOG=0, або реліз, або резюме не пишеться?)")
     trk = sum(1 for g in gaps if g[3])
     L.append("Розриви TIME > 1,5 с: %d (з них поруч зі зміною треку: %d)%s" % (
         len(gaps), trk, "".join("\n   +%.1f с: %.2f с%s" % (g[0] - d["t0"], g[2], " [поруч TRACK]" if g[3] else "") for g in gaps[:20])))
@@ -504,3 +506,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -17,6 +17,7 @@
 #include "core/device_state.h"
 #include "core/events.h"
 #include "storage/nvs_store.h"
+#include "util/app_where.h"
 #include "util/diag.h"
 #include "util/log.h"
 #include "util/utf8.h"
@@ -597,8 +598,12 @@ void BtSource::applyScanMode(uint32_t, bool force) {
   uint8_t want = off ? 0 : (disc ? 2 : 1);
   if (!force && scanApplied_ && want == s_scanMode) return;
   s_wantDisc = disc;
-  esp_err_t e = off ? esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE)
-                    : esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, disc ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
+  esp_err_t e;
+  {
+    APP_WHERE("bt:gap_scan_mode");  // виклик BT-стека з app: черга BTC, без таймаута на нашому боці
+    e = off ? esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE)
+            : esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, disc ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
+  }
   s_scanMode = want;
   scanDisc_ = disc;
   scanApplied_ = (e == ESP_OK);
@@ -606,6 +611,7 @@ void BtSource::applyScanMode(uint32_t, bool force) {
 }
 
 void BtSource::onConnected(uint32_t now) {
+  markEvt(now);
   conn_ = true;
   connecting_ = false;
   giveUp_ = false;
@@ -644,6 +650,7 @@ void BtSource::onConnected(uint32_t now) {
 }
 
 void BtSource::onDisconnected(uint32_t now, uint32_t evAt) {
+  markEvt(now);
   const bool wasConnecting = connecting_;
   connecting_ = false;
   if (!conn_) {                                     // невдала спроба — лише скинули прапорець
@@ -708,7 +715,11 @@ void BtSource::resolveDisc(uint32_t now) {
 void BtSource::sendDisconnect(uint32_t now) {
   suppress_ = true;
   discRetryAt_ = now + kBtDiscRetryMs;
-  esp_err_t e = esp_a2d_sink_disconnect(peer_);     // адреса поточного пристрою (disconnect() бібліотеки бере last_connection)
+  esp_err_t e;
+  {
+    APP_WHERE("bt:a2d_disconnect");  // виклик BT-стека з app (див. bt:gap_scan_mode)
+    e = esp_a2d_sink_disconnect(peer_);             // адреса поточного пристрою (disconnect() бібліотеки бере last_connection)
+  }
   LOGI(TAG, "розрив A2DP (за політикою) err=%d", (int)e);
 }
 
@@ -730,7 +741,10 @@ void BtSource::service(uint32_t now) {
   takeInbox(sn);
   if (sn.rate) rate_ = sn.rateHz;
   if (sn.conn) {
-    if (sn.connSt == ESP_A2D_CONNECTION_STATE_CONNECTING) connecting_ = true;
+    if (sn.connSt == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+      connecting_ = true;
+      markEvt(now);
+    }
     else if (sn.connSt == ESP_A2D_CONNECTION_STATE_CONNECTED) onConnected(now);
     else if (sn.connSt == ESP_A2D_CONNECTION_STATE_DISCONNECTED) onDisconnected(now, sn.connAtMs);
   }
@@ -782,6 +796,7 @@ void BtSource::service(uint32_t now) {
   // ---- ім'я пристрою (бібліотека читає його трохи після підключення) ----
   if (conn_ && nameWatch_) {
     char tmp[sizeof name_];
+    APP_WHERE("bt:name_watch");
     if (validName(s_a2dp->get_peer_name(), tmp, sizeof tmp) && strcmp(tmp, name_) != 0) {
       memcpy(name_, tmp, sizeof name_);
       DeviceState::setBt(true, name_);
@@ -849,7 +864,10 @@ void BtSource::service(uint32_t now) {
     if (!playing) {
       inactivePauses_ = 0;
     } else if (inactivePauses_ < 10 && due(now, lastInactivePauseAt_ + kBtInactivePauseGapMs)) {
-      s_a2dp->pause();
+      {
+        APP_WHERE("bt:avrc_pause");
+        s_a2dp->pause();
+      }
       lastInactivePauseAt_ = now;
       inactivePauses_++;
       LOGI(TAG, "джерело не bt, а телефон грає: повторний AVRCP pause (%u)", (unsigned)inactivePauses_);
@@ -880,8 +898,13 @@ void BtSource::service(uint32_t now) {
       tries_++;
       connectAt_ = now;
       nextTryAt_ = now + kBtReconnectIntervalMs;
-      bool ok = s_a2dp->connect_to(peer_);
+      bool ok;
+      {
+        APP_WHERE("bt:connect_to");
+        ok = s_a2dp->connect_to(peer_);
+      }
       connecting_ = ok;
+      markEvt(now);
       if (ok) core_.attemptStarted(now);               // M7a: події status:9 з цього моменту — реконект модуля
       LOGI(TAG, "реконект, спроба %u/%u: %s", (unsigned)tries_, (unsigned)kBtReconnectMaxTries, ok ? "запит надіслано" : "помилка");
       if (!ok && active_) Events::err(proto::errc::kBtFail, "connect");
@@ -952,3 +975,4 @@ void BtSource::dump() const {
   Diag::logHeap("dbg-bt");
   LOGI(TAG, "meta: артист='%s' назва='%s' альбом='%s' трив=%u с", artist_, title_, album_, (unsigned)durS_);
 }
+

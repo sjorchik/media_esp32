@@ -1,4 +1,5 @@
 #pragma once
+#include "audio/unmute_retry.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,6 +20,7 @@ class AudioOut {
   bool begin();                       // ставить драйвер I2S, DAC лишається замʼючений
   void mute();                        // хвіст fade-out → XSMT LOW → затримка → очищення DMA
   void unmute();                      // XSMT HIGH → затримка → fade-in на перших кадрах write()
+  void retryUnmute();                 // M9b: повтор unmute() після збою мʼютекса; кличе цикл app (SourceManager::loop), з лімітом
   bool isMuted() const { return muted_; }
   bool aborting() const;                       // true, поки йде mute(): продюсер має почекати (відпустити CPU)
   uint32_t rate() const { return rate_; }      // поточний формат I2S (для рішення «чи потрібен setFormat»)
@@ -54,6 +56,8 @@ class AudioOut {
 
   SemaphoreHandle_t mtx_ = nullptr;
   volatile bool muted_ = true;
+  UnmuteRetry retry_;                 // M9b: повтор unmute() після тайм-ауту мʼютекса
+  void unmuteWait(uint32_t waitMs);   // спільне тіло unmute() і повтору
   bool ready_ = false;
   uint32_t rate_ = kDefaultRate;
   uint8_t ch_ = 2;
@@ -67,3 +71,4 @@ class AudioOut {
     char lastTrans;
   } cnt_{};
 };
+

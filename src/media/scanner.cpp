@@ -1,6 +1,7 @@
 #include "media/scanner.h"
 
 #include "util/clock.h"
+#include "util/heap_phases.h"
 #include <string.h>
 #include <strings.h>
 
@@ -21,6 +22,7 @@ void Scanner::start(IMedia& m, Playlist& pl) {
   int h = m.openDir("/");
   lv_[0] = mkLevel(h, 0, 0);
   st_ = (h < 0) ? St::Failed : St::Running;
+  if (h >= 0) HeapPhase::mark(HeapPhase::ScanRoot);  // M9b/B: початок каталогу
 }
 
 void Scanner::closeAll() {
@@ -110,6 +112,7 @@ bool Scanner::descend(const char* name, size_t n) {
   }
   depth_++;
   lv_[depth_] = mkLevel(h, pathLen_, (uint16_t)(parentLen + 1));
+  HeapPhase::mark(HeapPhase::ScanDir);  // M9b/B: перехід у підпапку
   return true;
 }
 
@@ -143,6 +146,7 @@ void Scanner::advance() {
   if (L.pass == 0) {
     if (e_.isDir) return;
     size_t n = strlen(e_.name);
+    if (n >= kHeapLfnMarkLen) HeapPhase::mark(HeapPhase::ScanLfn);  // M9b/B: довгий LFN (нечасто)
     if (n <= 4 || strcasecmp(e_.name + n - 4, ".mp3") != 0) return;
     if (!ensureFolders() || !pl_->addTrack(e_.name, n - 4)) {
       stats_.overflow = true;
@@ -155,4 +159,5 @@ void Scanner::advance() {
   if (!e_.isDir) return;
   descend(e_.name, strlen(e_.name));
 }
+
 

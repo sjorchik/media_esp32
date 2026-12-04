@@ -86,6 +86,10 @@ class UsbVolume {
   static bool exists();
   static bool busy();            // сеанс відкривається/відкритий (без мʼютекса): для NvsGate
   static void installNvsGate();  // підключити замок USB до NvsStore (викликати раз у setup після NvsStore::begin)
+  // M9b/B: чи BT-лінк «спокійний» (не піднімається і не піднятий): тоді кеш секторів скану може стартувати/рости. Хук ставить main.cpp
+  // (usb-шар не знає про BtSource). nullptr → вважається спокійним (як до M9b).
+  using CalmFn = bool (*)();
+  static void setCalmHook(CalmFn f);
 
   // Запуск драйвера (2 Мбод з самоперевіркою, інакше 1 Мбод), розбір розділу, монтування. false — причина в out.fail
   // (і окремим логом). Після відмови все звільнено, порт закрито.
@@ -178,12 +182,17 @@ class UsbVolume {
   IUsbOpenHw* hw_ = nullptr;  // M4c2: апаратура відкриття по кроках (heap лише на час відкриття)
   bool opening_ = false;
   uint32_t openT0_ = 0;
+  uint32_t calmSince_ = 0;  // M9b/B: millis()|1, відколи BT спокійний під час скану (0 — не спокійний/невідомо)
+#if DBG_CMDS
+  uint32_t openMarkAt_ = 0;  // M9b/B: коли востаннє ставили HeapPhase::UsbOpenStep (≤ раз на 100 мс); лише діагностика
+#endif
 };
 
 // Статична памʼять (поза FsVolume/FsFile на heap): має лишатись у межах завдання (≤ 0,3 КБ).
 static_assert(sizeof(UsbOpenInfo) <= 160, "UsbOpenInfo завеликий для статичної памʼяті");
 
 #endif  // ENABLE_USB_CH376
+
 
 
 

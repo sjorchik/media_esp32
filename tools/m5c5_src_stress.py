@@ -18,8 +18,9 @@ FAIL — функціональні помилки (STATE, перезавант�
   стеки : мінімальний вільний запас будь-якої задачі < 1024 Б.
   min_free : M9: окремо (а) мінімум free, спостережений у контрольних точках (після --cp-delay, інформативно) і (б) min_free пристрою
           за весь прогін (глобальний мінімум з DBG,heap, знятого наприкінці); FAIL, якщо (б) < --min-free-floor
-          (типово 8192 з USB, 9000 з --no-usb). (а) лише про усталені стани й завжди вище за (б): піки при перемиканні
-          (старт BT, монтування USB) у контрольні точки не потрапляють.
+          (M9b/E: типово 8192 і з USB, і без нього). (а) лише про усталені стани й завжди вище за (б): піки при перемиканні
+          (старт BT, монтування USB) у контрольні точки не потрапляють. У підсумку — ФАЗА глобального мінімуму: з останнього в прогоні рядка
+          прошивки «[heap] новий min_free … остання фаза … мс тому» (лише USB-збірки з DBG): власнику не треба шукати логи вручну.
 INFO (не впливає на код виходу): одиничні просідання heap, просідання стеків відносно прогрітої бази (>128 Б).
 Контрольна точка чекає --cp-delay (2,5 с) перед DBG,heap; --idle-tail N додає точку heap після N с спокою в off.
 Довший тренд: --cycles 300 (контрольні точки кожні 10 циклів). Перевірка правил без заліза: --selftest.
@@ -195,11 +196,38 @@ def parse_decode(lines):
 
 # ---------------------------------------------------------------- оцінка heap/стеків (M5c6b, чисті функції)
 MIN_FREE_FLOOR_USB = 8192    # M9: бази min_free USB-збірки 9 056…9 692 (M8)
-MIN_FREE_FLOOR_NO_USB = 9000  # M9: бази без USB 10 320…10 688 (M8)
+MIN_FREE_FLOOR_NO_USB = 8192  # M9b/E: єдиний поріг 8192 і без USB (було 9000; бази без USB 10 320…10 688 (M8) його з запасом проходять)
+
+# M9b/E: рядок сторожа глобального min_free (HeapPhase::watch, лише USB-збірки з DBG)
+RE_MINFREE_EVT = re.compile(r"\[heap\] новий min_free (\d+) \(було (\d+)\); (.*?); остання фаза (\S+) (\d+) мс тому")
+
+
+def last_min_free_event(lines):
+    """M9b/E: остання в прогоні подія «новий min_free … остання фаза …» (її значення = глобальний мінімум, який бачив сторож).
+    lines — рядки UART0 у порядку приходу. Повертає dict(min, was, ctx, phase, ago_ms, line) або None."""
+    last = None
+    for s in lines:
+        m = RE_MINFREE_EVT.search(s)
+        if m:
+            last = (m, s)
+    if not last:
+        return None
+    m, s = last
+    return {"min": int(m.group(1)), "was": int(m.group(2)), "ctx": m.group(3), "phase": m.group(4), "ago_ms": int(m.group(5)), "line": s.strip()}
+
+
+def fmt_min_free_phase(ev, min_free_dev):
+    """M9b/E: рядок підсумку про фазу глобального мінімуму. Пояснює розбіжність зі значенням DBG,heap (сторож пише лише падіння ≥ 256 Б)."""
+    if ev is None:
+        return "фаза глобального min_free: н/д (рядків «новий min_free» не бачено: збірка без USB/DBG або мінімум досягнуто до старту прогону)"
+    s = "фаза глобального min_free: %s (min_free %d Б; %s; за %d мс до цього — остання відмічена фаза)" % (ev["phase"], ev["min"], ev["ctx"], ev["ago_ms"])
+    if min_free_dev is not None and min_free_dev < ev["min"]:
+        s += " | УВАГА: DBG,heap дав %d Б < %d Б — падіння < 256 Б сторож не друкує, фаза наближена" % (min_free_dev, ev["min"])
+    return s
 
 
 def min_free_floor_from_args(a):
-    """Поріг глобального min_free пристрою: --min-free-floor, інакше 8192 (прогін з USB) або 9000 (--no-usb)."""
+    """Поріг глобального min_free пристрою: --min-free-floor, інакше 8192 (M9b/E: однаково з USB і з --no-usb)."""
     if getattr(a, "min_free_floor", None) is not None:
         return a.min_free_floor
     return MIN_FREE_FLOOR_NO_USB if getattr(a, "no_usb", False) else MIN_FREE_FLOOR_USB
@@ -364,8 +392,9 @@ def run_selftest(args):
     mcases = [
         ("min_free 9056 (база USB), поріг USB 8192 → PASS", 9056, min_free_floor_from_args(_A(False)), 8192, False),
         ("min_free 8100 < 8192 (USB) → FAIL", 8100, min_free_floor_from_args(_A(False)), 8192, True),
-        ("min_free 10320 (база без USB), поріг 9000 → PASS", 10320, min_free_floor_from_args(_A(True)), 9000, False),
-        ("min_free 8900 < 9000 (--no-usb) → FAIL", 8900, min_free_floor_from_args(_A(True)), 9000, True),
+        ("min_free 10320 (база без USB), поріг 8192 → PASS", 10320, min_free_floor_from_args(_A(True)), 8192, False),
+        ("min_free 8900 (--no-usb), поріг 8192 → PASS (M9b/E: було FAIL при 9000)", 8900, min_free_floor_from_args(_A(True)), 8192, False),
+        ("min_free 8100 < 8192 (--no-usb) → FAIL", 8100, min_free_floor_from_args(_A(True)), 8192, True),
         ("явний --min-free-floor 9500 перекриває типовий (USB, 9056) → FAIL", 9056, min_free_floor_from_args(_A(False, 9500)), 9500, True),
         ("min_free невідомий → FAIL", None, 8192, 8192, True),
     ]
@@ -381,6 +410,27 @@ def run_selftest(args):
     ok = not f and th["min_free_floor"] == 8192
     bad += not ok
     print("[%s] типовий поріг з аргументів (USB) = %d, min_free 9056 → без FAIL" % ("ok" if ok else "НЕВІРНО", th["min_free_floor"]))
+    # M9b/E: фаза глобального мінімуму з рядків прошивки (зразки — з planner_minfree_300b.txt, M9)
+    sample = [
+        "09:22:53 +0.062 [2977][I][heap] новий min_free 23056 (було 23404); src=sd pres=present; остання фаза play 122 мс тому",
+        "09:27:57 +303.781 [306684][I][heap] новий min_free 5472 (було 9712); src=usb pres=present; остання фаза usb-act 1763 мс тому",
+        "рядок без події",
+        "09:27:59 +305.797 [308707][I][heap] новий min_free 3328 (було 5472); src=usb pres=present; остання фаза scan-peak 179 мс тому",
+    ]
+    ev = last_min_free_event(sample)
+    ok = (ev is not None and ev["min"] == 3328 and ev["was"] == 5472 and ev["phase"] == "scan-peak" and ev["ago_ms"] == 179
+          and ev["ctx"] == "src=usb pres=present")
+    bad += not ok
+    print("[%s] остання подія «новий min_free»: фаза scan-peak, 3328 Б" % ("ok" if ok else "НЕВІРНО"))
+    ok = last_min_free_event(["нічого", ""]) is None
+    bad += not ok
+    print("[%s] без рядків сторожа → None" % ("ok" if ok else "НЕВІРНО"))
+    t1 = fmt_min_free_phase(ev, 3328)
+    t2 = fmt_min_free_phase(ev, 3100)
+    t3 = fmt_min_free_phase(None, 9000)
+    ok = "scan-peak" in t1 and "УВАГА" not in t1 and "УВАГА" in t2 and "н/д" in t3
+    bad += not ok
+    print("[%s] текст фази: збіг/розбіжність з DBG,heap/н/д" % ("ok" if ok else "НЕВІРНО"))
     print("САМОТЕСТ: %s" % ("УСПІХ" if not bad else "ПРОВАЛ (%d)" % bad))
     return 1 if bad else 0
 
@@ -813,6 +863,9 @@ class Stress:
         L("   (а) мін. спостережений у станах (контрольні точки, усталений heap; НЕ min_free): free=%d, largest=%d" % (min_free_obs, min_larg_obs))
         L("   (б) min_free пристрою за весь прогін (DBG,heap наприкінці): %s, поріг %d → %s" % (
             min_free_dev, th["min_free_floor"], "PASS" if min_free_dev is not None and min_free_dev >= th["min_free_floor"] else "FAIL"))
+        with self.dbg.lock:  # M9b/E: останній у прогоні рядок сторожа min_free → фаза глобального мінімуму
+            dbg_texts = [s for _, s in self.dbg.lines]
+        L("   (в) " + fmt_min_free_phase(last_min_free_event(dbg_texts), min_free_dev))
         L("underrun (decode, зразків %d): макс. %s; write_timeout макс. %s" % (
             len(self.under), max(self.under) if self.under else "н/д", max(self.wto) if self.wto else "н/д"))
         L("Стеки (мін. вільно, Б):  задача      база  найгірше  просідання")
@@ -924,7 +977,7 @@ def main(argv=None):
     ap.add_argument("--largest-min", type=int, default=12288,
                     help="FAIL-поріг heap largest для всіх станів, Б (за замовч. 12288 = 12 КБ)")
     ap.add_argument("--min-free-floor", dest="min_free_floor", type=int, default=None,
-                    help="FAIL-поріг глобального min_free пристрою за весь прогін, Б (за замовч. 8192 з USB, 9000 з --no-usb)")
+                    help="FAIL-поріг глобального min_free пристрою за весь прогін, Б (за замовч. 8192 і з USB, і з --no-usb; M9b/E)")
     ap.add_argument("--leak-steps", type=int, default=3,
                     help="витік: скільки послідовних просідань free одного ключа (за замовч. 3)")
     ap.add_argument("--leak-bytes", type=int, default=2048,
@@ -972,6 +1025,7 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 
 

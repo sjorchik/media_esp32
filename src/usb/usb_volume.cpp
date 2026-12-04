@@ -21,6 +21,7 @@
 #include "usb/usb_bringup.h"
 #include "usb/usb_chip_uart.h"
 #include "storage/nvs_gate.h"
+#include "usb/scan_cache_policy.h"
 #include "usb/usb_presence.h"
 #include "util/dbg_pin.h"
 #include "util/heap_phases.h"
@@ -198,6 +199,13 @@ const NvsGate::Hooks kGateHooks{gateActive, gateLock, gateUnlock};
 }  // namespace
 
 void UsbVolume::installNvsGate() { NvsGate::install(&kGateHooks); }
+
+namespace {
+UsbVolume::CalmFn s_calm = nullptr;
+inline bool btCalmNow() { return s_calm ? s_calm() : true; }
+}  // namespace
+void UsbVolume::setCalmHook(CalmFn f) { s_calm = f; }
+
 
 bool UsbVolume::acquire() { return s_slot.acquire(); }
 
@@ -382,6 +390,10 @@ bool UsbVolume::openBegin(UsbVolInfo& out) {
     return false;
   }
   opening_ = true;
+#if DBG_CMDS
+  HeapPhase::mark(HeapPhase::UsbOpenBegin);  // M9b/B: обʼєкти сеансу виділено (Serial2/драйвер — на наступних кроках)
+  openMarkAt_ = millis();
+#endif
   return true;
 }
 
@@ -394,7 +406,15 @@ OpenPoll UsbVolume::openStep(uint32_t nowMs, UsbVolInfo& out) {
   if (!lk.ok) return OpenPoll::Pending;
   UsbOpenFail f = UsbOpenFail::None;
   const OpenPoll r = ses_.openStep(nowMs, f);
-  if (r == OpenPoll::Pending) return r;
+  if (r == OpenPoll::Pending) {
+#if DBG_CMDS
+    if ((uint32_t)(nowMs - openMarkAt_) >= 100) {  // M9b/B: не частіше раз на 100 мс — heap_caps лише в діагностиці
+      openMarkAt_ = nowMs;
+      HeapPhase::mark(HeapPhase::UsbOpenStep);
+    }
+#endif
+    return r;
+  }
   opening_ = false;
   delete hw_;  // при Failed сеанс уже викликав portEnd() (паркування)
   hw_ = nullptr;
@@ -461,45 +481,49 @@ bool UsbVolume::held() const {
   return false;
 }
 
-// Найбільше число слотів (kUsbScanCacheSlots, /2, …, 0), після виділення якого free ≥ kUsbScanHeapReserve.
-static uint8_t pickSlots(uint32_t freeNow) {
-  uint8_t s = kUsbScanCacheSlots;
-  while (s > 0 && freeNow < kUsbScanHeapReserve + (uint32_t)s * 512u + kUsbScanCacheMetaBytes) s = (uint8_t)(s / 2);
-  return s;
-}
-
 void UsbVolume::scanTune() {
   Lk lk(0);  // без очікування: це лише керування розміром кешу
   if (!lk.ok || !vol_ || !ses_.isOpen()) return;
   Ch376BlockDev* bd = ses_.dev();
   const uint8_t cur = bd->cacheSlots();
   const uint32_t freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
-  if (freeNow < kUsbScanHeapReserve) {  // heap просів (напр. фоновий реконект BT ≈10 КБ): віддати кеш, не чекаючи кінця скану
-    if (!cur) return;
-    const uint8_t to = cur > 2 ? (uint8_t)(cur / 2) : 0;
-    if (!bd->cacheResize(to, to ? (kUsbScanReadAhead < to ? kUsbScanReadAhead : to) : 1)) bd->cacheClose();
-    LOGW(TAG, "scan: heap %u Б < %u — кеш секторів %u → %u слотів", (unsigned)freeNow, (unsigned)kUsbScanHeapReserve, (unsigned)cur, (unsigned)to);
+  // M9b/B: «спокій BT» — скільки мс поспіль BT-лінк не піднімається і не піднятий (calmSince_ = millis()|1 на початку спокою).
+  const uint32_t now = millis();
+  const bool calm = btCalmNow();
+  if (!calm) calmSince_ = 0;
+  else if (!calmSince_) calmSince_ = now | 1u;
+  const uint32_t calmFor = calmSince_ ? (uint32_t)(now - (calmSince_ & ~1u)) : 0;
+  const uint8_t to = ScanCachePolicy::tuneTarget(cur, freeNow, calm, calmFor);  // політика — usb/scan_cache_policy.h (тести в native)
+  if (to == cur) return;
+  const uint8_t ra = kUsbScanReadAhead < to ? kUsbScanReadAhead : (to ? to : 1);
+  if (to < cur) {  // heap просідає (напр. фоновий реконект BT ≈10 КБ): віддати кеш раніше, ніж free дійде до резерву; cacheResize звільняє старий ДО нового
+    if (!bd->cacheResize(to, ra)) bd->cacheClose();
+    LOGW(TAG, "scan: heap %u Б < %u — кеш секторів %u → %u слотів", (unsigned)freeNow, (unsigned)ScanCachePolicy::kShrinkBelow, (unsigned)cur,
+         (unsigned)to);
+    HeapPhase::mark(HeapPhase::ScanCache);
     return;
   }
-  if (cur >= kUsbScanCacheSlots) return;
-  // розширення — з гістерезисом; новий кеш виділяється до звільнення старого, тож враховуємо повну вартість
-  const uint8_t want = pickSlots(freeNow > kUsbScanHeapHyst ? freeNow - kUsbScanHeapHyst : 0);
-  if (want <= cur) return;
-  const uint8_t ra = kUsbScanReadAhead < want ? kUsbScanReadAhead : want;
-  if (bd->cacheResize(want, ra)) LOGI(TAG, "scan: heap звільнився (%u Б) — кеш секторів %u → %u слотів", (unsigned)freeNow, (unsigned)cur, (unsigned)want);
+  if (bd->cacheResize(to, ra)) {  // розширення: heap звільнився і BT спокійний ≥ kUsbScanGrowCalmMs
+    LOGI(TAG, "scan: heap звільнився (%u Б) — кеш секторів %u → %u слотів", (unsigned)freeNow, (unsigned)cur, (unsigned)to);
+    HeapPhase::mark(HeapPhase::ScanCache);
+  }
 }
 
 void UsbVolume::scanBegin() {
   Lk lk;
   if (!lk.ok || !vol_ || !ses_.isOpen()) return;
-  // Розмір кешу — за вільним heap: після BT→USB пам'ять BT звільняється асинхронно ще ≈2 с (розрив A2DP), тож free на старті
-  // скану може бути ≈11 КБ. Беремо найбільший розмір, після якого free ≥ kUsbScanHeapReserve; scanTune() розширить згодом.
+  // Розмір кешу — за вільним heap і спокоєм BT (пік перед відкриттям перечікує kUsbBtQuietMs у SdSource::openStep, пік під час скану — цей кеш).
+  // Беремо найбільший розмір, після якого free ≥ kUsbScanHeapReserve, якщо BT спокійний (інакше без кеша); scanTune() розширить згодом.
   const uint32_t freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
-  const uint8_t slots = pickSlots(freeNow);
+  const bool calm = btCalmNow();
+  calmSince_ = calm ? (millis() | 1u) : 0;
+  const uint8_t slots = ScanCachePolicy::initialSlots(freeNow, calm);
   const uint8_t ra = kUsbScanReadAhead < slots ? kUsbScanReadAhead : (slots ? slots : 1);
-  if (!slots) LOGW(TAG, "scan: мало heap (%u Б) — кеш секторів вимкнено, скан повільний", (unsigned)freeNow);
+  if (!calm) LOGW(TAG, "scan: BT-лінк не спокійний — кеш секторів 0 слотів (виросте, коли BT заспокоїться ≥ %u мс і heap дозволить)", (unsigned)kUsbScanGrowCalmMs);
+  else if (!slots) LOGW(TAG, "scan: мало heap (%u Б) — кеш секторів вимкнено, скан повільний", (unsigned)freeNow);
   else if (slots < kUsbScanCacheSlots) LOGW(TAG, "scan: мало heap (%u Б) — кеш секторів %u замість %u слотів", (unsigned)freeNow, (unsigned)slots, (unsigned)kUsbScanCacheSlots);
   if (!ses_.dev()->cacheOpen(slots, ra)) LOGW(TAG, "scan: не вистачило heap на кеш секторів — скан без кеша");
+  HeapPhase::mark(HeapPhase::ScanCache);
 }
 
 void UsbVolume::scanEnd() {
@@ -750,6 +774,7 @@ bool UsbFileReader::seek(uint32_t p) {
 }
 
 #endif  // ENABLE_USB_CH376
+
 
 
 

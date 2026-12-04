@@ -4,6 +4,7 @@
 
 #include "config.h"
 #include "sources/bt_pair_core.h"
+#include "sources/bt_quiet.h"
 #include "sources/isource.h"
 
 // BT-джерело: A2DP sink (SBC) + AVRCP CT. Бібліотека pschatzmann/ESP32-A2DP без власного I2S:
@@ -17,6 +18,8 @@ class BtSource : public ISource {
   bool begin() override;          // кільце, NVS (збережений пристрій); стек ще не стартує
   // M4c3: лише читання. true — BT-лінк підіймається (запит реконекту надіслано) або піднятий (розрив ще не завершено): ≈10–14 КБ heap зайняті/займатимуться.
   bool linkBusy() const { return conn_ || connecting_; }
+  // M9b/B: лінк «тихий»: не busy і від останньої події (підключено/розірвано/спроба зʼєднання) минуло ≥ quietMs. До першої події — тихий.
+  bool linkQuiet(uint32_t now, uint32_t quietMs) const { return BtQuiet::quiet(linkBusy(), evtSeen_, lastEvtMs_, now, quietMs); }
   void startStack();              // після Link::begin(): піднімає BT і лишає ініціалізованим
   Res activate() override;
   void deactivate() override;
@@ -67,6 +70,9 @@ class BtSource : public ISource {
   void clearMeta();
 
   bool started_ = false, active_ = false, conn_ = false, connecting_ = false;
+  bool evtSeen_ = false;
+  uint32_t lastEvtMs_ = 0;  // M9b/B: час останньої події зʼєднання (onConnected/onDisconnected/спроба)
+  void markEvt(uint32_t now) { evtSeen_ = true; lastEvtMs_ = now; }
   bool havePeer_ = false, giveUp_ = false, suppress_ = false;
   bool nameReported_ = false, nameWatch_ = false;
   bool metaPending_ = false, metaChanged_ = false, metaForce_ = false, timeOnce_ = false;
@@ -102,4 +108,5 @@ class BtSource : public ISource {
   char title_[kBtMetaMax + 1] = {0}, artist_[kBtMetaMax + 1] = {0}, album_[kBtMetaMax + 1] = {0};
   char pT_[kBtMetaMax + 1] = {0}, pA_[kBtMetaMax + 1] = {0}, pAl_[kBtMetaMax + 1] = {0};
 };
+
 

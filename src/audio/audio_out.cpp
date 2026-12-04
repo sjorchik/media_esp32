@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 
 #include "pins.h"
+#include "util/app_where.h"
 #include "util/log.h"
 
 namespace {
@@ -160,7 +161,9 @@ bool AudioOut::begin() {
 
 void AudioOut::mute() {
   cnt_.muteCalls++;
+  retry_.clear();  // M9b: бажаний стан «замʼючено» скасовує відкладений unmute
   AbortGuard ag;                        // оголошено до Lock: скидається після відпускання мʼютекса
+  APP_WHERE("audio:mute");
   Lock l(mtx_, portMAX_DELAY, 'm');
   if (!ready_) return;
   if (!muted_) {
@@ -191,15 +194,47 @@ void AudioOut::mute() {
   }
 }
 
-void AudioOut::unmute() {
+void AudioOut::unmute() { unmuteWait(kAudioUnmuteLockWaitMs); }
+
+// M9b: повтор після збою мʼютекса. Кличе app щоразу в SourceManager::loop; працює лише поки unmute відкладено (retry_.pending) і стан не замʼючували.
+void AudioOut::retryUnmute() {
+  if (!retry_.pending) return;
+  switch (retry_.poll(millis(), kAudioUnmuteRetryMax, kAudioUnmuteRetryGapMs)) {
+    case UnmuteRetry::Act::Try: unmuteWait(kAudioUnmuteRetryWaitMs); break;
+    case UnmuteRetry::Act::GiveUp: LOGW(TAG, "unmute: %u повторів не вдались — DAC лишається замʼюченим", (unsigned)kAudioUnmuteRetryMax); break;
+    default: break;
+  }
+}
+
+void AudioOut::unmuteWait(uint32_t waitMs) {
   cnt_.unmuteCalls++;
-  Lock l(mtx_, portMAX_DELAY, 'u');
-  if (!ready_ || !muted_) return;
+  // M9b/C (імовірна причина зависання app ≈257 с, planner_hang_300b): SourceManager::publish() викликає unmute() і тоді, коли DAC уже розмʼючено
+  // (startTrack() розмʼютив його сам). Раніше мʼютекс брався ще ДО перевірки muted_. Поки DAC звучить, задача mp3 (prio 5, те саме ядро 1, app — prio 1)
+  // тримає мʼютекс майже безперервно у write() (блокування на DMA) і відразу бере його знову; FreeRTOS не передає мʼютекс тому, хто чекає, а app
+  // не отримує процесор, поки mp3 не заблокується — тож app стояла до кінця треку (262 452 мс − 4 780 мс = 257,7 с збігається зі спостереженими ≈257 с).
+  // Тепер: уже розмʼючено → нічого робити й мʼютекс не брати; muted_ == true → write() у mp3 відкидає дані без мʼютекса, тож він вільний,
+  // а очікування все одно обмежене (kAudioUnmuteLockWaitMs), не взято → залишаємось замʼюченими й логуємо (mp3 покаже waitUnmuted довше…).
+  if (!ready_ || !muted_) {
+    retry_.clear();
+    return;
+  }
+  APP_WHERE("audio:unmute");
+  Lock l(mtx_, pdMS_TO_TICKS(waitMs), 'u');
+  if (!l.ok) {
+    retry_.fail(millis());  // M9b: DAC лишається замʼюченим; retryUnmute() спробує знову з циклу app
+    LOGW(TAG, "unmute: мʼютекс не взято за %u мс — DAC лишається замʼюченим", (unsigned)waitMs);
+    return;
+  }
+  if (!ready_ || !muted_) {
+    retry_.clear();
+    return;
+  }
   i2s_zero_dma_buffer(kPort);
   gain_ = 0;                          // fade-in на перших кадрах write()
   setXsmt(true);
   vTaskDelay(pdMS_TO_TICKS(kUnmuteSettleMs));
   muted_ = false;
+  retry_.clear();
   cnt_.unmuteDone++;
   mark('U');
 }
@@ -281,7 +316,9 @@ size_t AudioOut::write(const void* data, size_t bytes, uint32_t timeoutMs) {
 void AudioOut::stop() {
   cnt_.stopCalls++;
   mute();
+  APP_WHERE("audio:stop");
   Lock l(mtx_, portMAX_DELAY, 's');
   if (ready_) i2s_zero_dma_buffer(kPort);
 }
+
 

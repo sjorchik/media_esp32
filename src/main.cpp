@@ -23,6 +23,7 @@
 #if DBG_CMDS
 #include "storage/storage_dbg.h"
 #endif
+#include "util/app_where.h"
 #include "util/diag.h"
 #include "util/heap_phases.h"
 #include "util/log.h"
@@ -47,6 +48,9 @@ static StubSource s_usb(SrcId::USB);
 #define USB_SRC s_usb
 #endif
 static QueueHandle_t s_cmdQ = nullptr;
+#if ENABLE_USB_CH376
+static bool btCalm() { return !g_bt.linkBusy(); }  // M9b/B: BT-лінк не піднімається і не піднятий
+#endif
 
 void setup() {
   AudioOut::earlyMute();  // 1-й рядок: DAC у мʼюті (рівень залежить від DAC_MUTE_ACTIVE_HIGH)
@@ -65,9 +69,11 @@ void setup() {
 #endif
 
   Diag::registerTask("app", xTaskGetCurrentTaskHandle());
+  AppWhere::bindCurrentTask();  // M9b/C: APP_WHERE() відстежує лише цю задачу
   NvsStore::begin();
 #if ENABLE_USB_CH376
   UsbVolume::installNvsGate();  // M4c3: записи NVS при активному USB йдуть під замком USB-тому
+  UsbVolume::setCalmHook(btCalm);  // M9b/B: кеш секторів скану росте лише при спокійному BT-лінку
 #endif
   BootGuard::init();  // захист від петлі аварій: до будь-якого відновлення резюме
   DeviceState::init();
@@ -106,18 +112,33 @@ void loop() {
 #else
   const TickType_t waitTicks = pdMS_TO_TICKS(10);
 #endif
-  if (xQueueReceive(s_cmdQ, &c, waitTicks) == pdTRUE) {
+  bool got;
+  {
+    APP_WHERE("loop:queue");  // очікування черги команд (норма: до 10 мс)
+    got = xQueueReceive(s_cmdQ, &c, waitTicks) == pdTRUE;
+  }
+  if (got) {
+    APP_WHERE("loop:handle");
     do {
       g_sources.handle(c);
     } while (xQueueReceive(s_cmdQ, &c, 0) == pdTRUE);
   }
   uint32_t now = millis();
-  g_sources.loop(now);
+  {
+    APP_WHERE("loop:sources");
+    g_sources.loop(now);
+  }
   BootGuard::tick(now);      // через kBootStableMs лічильник аварій → 0
 #if DBG_CMDS
-  StorageDbg::service();     // DBG boot/settings виконує loopTask
+  {
+    APP_WHERE("loop:storage_dbg");
+    StorageDbg::service();   // DBG boot/settings виконує loopTask
+  }
 #endif
-  Diag::tick(now);
+  {
+    APP_WHERE("loop:diag");
+    Diag::tick(now);
+  }
 #if ENABLE_USB_CH376 && DBG_CMDS
   {  // M4c3: сторож глобального min_free (знаходить фазу)
     char ctx[40];
@@ -126,3 +147,4 @@ void loop() {
   }
 #endif
 }
+

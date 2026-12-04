@@ -16,6 +16,7 @@
 #include "core/events.h"
 #include "storage/resume_store.h"
 #include "storage/resume_vol.h"
+#include "util/app_where.h"
 #include "util/diag.h"
 #include "util/heap_phases.h"
 #include "util/stall_watch.h"
@@ -149,7 +150,10 @@ void SdSource::deactivate() {
 
 void SdSource::loop(uint32_t now) {
   StallWatch::disarm();  // M5c6: app повернулась у loop — сторож зависання після скану знято
-  service(now);
+  {
+    APP_WHERE("sd:service");  // hot-plug опитування носія (SPI/USB) + DBG-завдання
+    service(now);
+  }
   if (!active_) return;
 #if ENABLE_USB_CH376
   if (open_ != Open::None) {  // M4c2: відкриття USB по кроках
@@ -161,8 +165,13 @@ void SdSource::loop(uint32_t now) {
     susStep(now);
     return;
   }
-  if (st_ == PlayState::Scan) scanStep();
-  else if (st_ == PlayState::Play || st_ == PlayState::Pause) pollPlayer(now);
+  if (st_ == PlayState::Scan) {
+    APP_WHERE("sd:scan_step");
+    scanStep();
+  } else if (st_ == PlayState::Play || st_ == PlayState::Pause) {
+    APP_WHERE("sd:poll_player");
+    pollPlayer(now);
+  }
 }
 
 #if ENABLE_USB_CH376
@@ -282,7 +291,7 @@ void SdSource::openStep(uint32_t now) {
     const uint32_t el = (uint32_t)(now - openT0_);
     // M4c3: після SRC,bt реконект може завершитись уже після перемикання (пік ≈10–14 КБ збігався з відкриттям USB → min_free 4,8 КБ):
     // чекаємо, поки BT-лінк заспокоїться (не довше kUsbBtSettleMaxMs), а потім — звільнення heap як раніше.
-    const bool btBusy = g_bt.linkBusy();
+    const bool btBusy = !g_bt.linkQuiet(now, kUsbBtQuietMs);  // M9b/B: не лише busy, а й тиша ≥ kUsbBtQuietMs після останньої події BT
     if ((fr < kUsbPreActivateFreeHeap && el < kUsbPreActivateWaitMs) || (btBusy && el < kUsbBtSettleMaxMs)) return;
     LOGI(TAG, "відкриття: чекав heap/BT %u мс (free %u → %u Б, BT зайнятий=%d)", (unsigned)el, (unsigned)openFree0_, (unsigned)fr, btBusy ? 1 : 0);
     if (!media_.mountBegin()) {
@@ -1348,6 +1357,13 @@ void SdSource::stallDump() {
        (unsigned)s.req, Mp3Player::whereName(s.where), (unsigned)s.whereAgoMs, (unsigned)s.starts, (unsigned)s.endEof, (unsigned)s.endRead,
        (unsigned)s.endDec, (unsigned)s.endStop, (unsigned)s.waitLong);
   LOGW(TAG, "аудіо: мʼют=%d, перериває=%d; читач відкрито=%d", (int)g_audio.isMuted(), (int)g_audio.aborting(), (int)media_.reader().isOpen());
+  {  // M9b/C: де саме стоїть app і скільки (мітки APP_WHERE; AppWhere::bindCurrentTask() у setup())
+    char b[200];
+    const AppWhere::Snap w = AppWhere::snapshot(millis());
+    AppWhere::format(w, b, sizeof b);
+    LOGW(TAG, "%s", b);
+    if (w.worstWhere) LOGW(TAG, "app: найдовша завершена мітка %s %u мс", w.worstWhere, (unsigned)w.worstMs);
+  }
   Diag::logTasks();  // стеки й назви задач; черга команд у main.cpp не публікується
 }
 
@@ -1403,3 +1419,4 @@ void SdSource::runDbg() {}
 void SdSource::stallDump() {}
 
 #endif  // DBG_CMDS
+

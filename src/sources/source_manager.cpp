@@ -12,6 +12,7 @@
 #include "sources/autostart_core.h"
 #include "storage/boot_guard_store.h"
 #include "storage/settings_store.h"
+#include "util/app_where.h"
 #include "util/diag.h"
 #include "util/heap_phases.h"
 #include "util/log.h"
@@ -130,7 +131,10 @@ Res SourceManager::select(SrcId id) {
   if (prev) {
     LOGI(TAG, "deactivate %s", srcName(cur_));
     HeapPhase::mark(HeapPhase::Deact);
-    prev->deactivate();  // завершується до activate() нового (BT: AVRCP pause, прийом PCM вимкнено)
+    {
+      APP_WHERE("src:deactivate");
+      prev->deactivate();  // завершується до activate() нового (BT: AVRCP pause, прийом PCM вимкнено)
+    }
     HeapPhase::mark(HeapPhase::Deact);
   }
   const uint32_t tDeact = millis() - t0;
@@ -145,7 +149,10 @@ Res SourceManager::select(SrcId id) {
     nx->setScope(scope_);
     LOGI(TAG, "activate %s", srcName(id));
     HeapPhase::mark(actPhase(id));
-    r = nx->activate();
+    {
+      APP_WHERE("src:activate");
+      r = nx->activate();
+    }
     HeapPhase::mark(actPhase(id));
   } else {
     LOGI(TAG, "src=off: DAC замʼючено");
@@ -184,6 +191,7 @@ void SourceManager::publish(bool force) {
   bool changed = force || srcStateChanged || shuf_ != pubShuf_ || rep_ != pubRep_;
   if (!changed) return;
   if (srcStateChanged && !force) {  // DAC звучить лише при state==play
+    APP_WHERE("src:publish_audio");
     if (cur_ != SrcId::Off && st == PlayState::Play) audio_->unmute();
     else audio_->mute();
   }
@@ -191,7 +199,10 @@ void SourceManager::publish(bool force) {
   pubState_ = st;
   pubShuf_ = shuf_;
   pubRep_ = rep_;
-  Events::state(cur_, st, shuf_, rep_);
+  {
+    APP_WHERE("src:publish_state");  // перед цим могло бути unmute() (мʼютекс AudioOut) — див. audio_out.cpp
+    Events::state(cur_, st, shuf_, rep_);
+  }
 }
 
 void SourceManager::emitFullState() {
@@ -296,14 +307,28 @@ void SourceManager::handle(const Cmd& c) {
 }
 
 void SourceManager::loop(uint32_t nowMs) {
+#if DBG_CMDS
+  static const char* const kIdleWhere[4] = {"src:off.idle", "src:bt.idle", "src:sd.idle", "src:usb.idle"};  // M9b/C: де стоїть app (лише діагностика)
+#endif
   for (int i = 1; i <= 3; i++) {  // фонові події неактивних джерел (BT: звʼязок, реконект)
-    if ((SrcId)i != cur_ && src_[i]) src_[i]->idleLoop(nowMs);
+    if ((SrcId)i != cur_ && src_[i]) {
+      APP_WHERE(kIdleWhere[i]);
+      src_[i]->idleLoop(nowMs);
+    }
   }
   ISource* s = src_[(int)cur_];
-  if (s) s->loop(nowMs);
+  if (s) {
+    APP_WHERE("src:active.loop");
+    s->loop(nowMs);
+  }
+  if (audio_) audio_->retryUnmute();  // M9b: повтор відкладеного unmute() (мʼютекс не взято); ≤ kAudioUnmuteRetryMax спроб
 #if ENABLE_USB_CH376
-  presenceTick(nowMs);
+  {
+    APP_WHERE("src:presence");
+    presenceTick(nowMs);
+  }
 #endif
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
   autostartTick();  // M7b: завершення спроби автостарту
 }
+
