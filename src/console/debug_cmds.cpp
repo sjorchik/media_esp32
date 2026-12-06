@@ -94,7 +94,7 @@ void help() {
   LOGI(TAG, "DBG,boot,crash — abort() (тест аварії) | DBG,boot,set,<0..255> — виставити лічильник (тест)");
 #endif
   LOGI(TAG, "DBG,settings — збережені last_src/shuf/rep (CRC) | DBG,settings,clear — стерти set_v1");
-  LOGI(TAG, "DBG,link[,reset] — втрати черг, злиті TIME, час відправки кадру (UART1+дзеркало)");
+  LOGI(TAG, "DBG,link[,reset] — втрати черг, злиті TIME, час відправки кадру (UART1+дзеркало); M11c2a: лічильники LIST/FLIST, макс. час сторінки, LISTID");
 #if ENABLE_USB_CH376
   LOGI(TAG, "DBG,nvs[,reset] — записи NVS: усього / під замком USB / без замка (замок не отримано)");
 #endif
@@ -442,6 +442,7 @@ void DebugCmds::handle(const proto::Msg& m) {
   } else if (!strcasecmp(c, "link")) {
     if (m.argc >= 2 && !strcasecmp(m.args[1], "reset")) {
       Link::resetTxStats();
+      g_sources.resetListDiag();  // M11c2a
       LOGI(TAG, "лічильники лінку скинуто");
       return;
     }
@@ -449,6 +450,10 @@ void DebugCmds::handle(const proto::Msg& m) {
     LOGI(TAG, "link: tx=%u втрати hi=%u lo=%u | TIME злито=%u | макс. відправка=%u мкс, з них дзеркало UART0=%u мкс",
          (unsigned)s.txItems, (unsigned)s.lostHi, (unsigned)s.lostLo, (unsigned)s.timeCoalesced,
          (unsigned)s.txMaxUs, (unsigned)s.mirrorMaxUs);
+    // M11c2a: відповіді LIST/FLIST (без читання носія), найдовша побудова сторінки в app (без Link::send) і чинний LISTID. Пік lo-черги: Link його не віддає.
+    const SourceManager::ListDiag ld = g_sources.listDiag();
+    LOGI(TAG, "list: LIST=%u FLIST=%u | макс. побудова сторінки=%u мкс | LISTID=%u", (unsigned)ld.list, (unsigned)ld.flist,
+         (unsigned)ld.maxUs, (unsigned)g_sources.listId());
   } else if (!strcasecmp(c, "usb")) {
 #if ENABLE_USB_CH376
     // M4b4: vscan / vlist[,N] / vtagn,<n> — підсумок скану, плейлист і ID3 треку №n активного USB-джерела (виконує app)
@@ -475,3 +480,4 @@ void DebugCmds::handle(const proto::Msg& m) {
 }
 
 #endif  // DBG_CMDS
+

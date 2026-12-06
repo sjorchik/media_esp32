@@ -30,6 +30,10 @@ class Playlist {
   bool folderPath(int f, char* out, size_t cap) const;         // "/" або "/A/B"
   bool trackName(uint16_t i, char* out, size_t cap) const;     // без розширення
   bool trackPath(uint16_t i, char* out, size_t cap) const;     // "/A/B/імʼя.mp3" — повний шлях за індексом (false, якщо не влізло в cap)
+  // M11c2a (лише читання, арена не змінюється): як trackName/folderName, але довше за cap-1 байтів ОБРІЗАЄ (за байтами), а не повертає false.
+  // Потрібні списку UART: імʼя довше за буфер не повинно ставати «порожнім». Межу UTF-8 далі дотримує споживач (Utf8::copySafe).
+  bool trackNameClip(uint16_t i, char* out, size_t cap) const;
+  bool folderNameClip(int f, char* out, size_t cap) const;
   // M5b1: індекс треку за повним шляхом у форматі trackPath() (точний збіг, регістр важливий, розширення ".mp3");
   // без буферів і виділень. kNone, якщо такого треку немає.
   uint16_t indexOfPath(const char* path) const;
@@ -43,3 +47,4 @@ class Playlist {
   uint16_t nTracks_ = 0, nFolders_ = 0;
   size_t pool_ = 0;
 };
+

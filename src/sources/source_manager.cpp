@@ -9,6 +9,8 @@
 #include "core/app.h"  // g_bt: BTPAIR/BTFORGET (M7a)
 #include "core/device_state.h"
 #include "core/events.h"
+#include "proto/link.h"          // M11c2a: кадр сторінки LIST/FLIST → lo-черга TX
+#include "proto/list_page.h"
 #include "sources/autostart_core.h"
 #include "storage/boot_guard_store.h"
 #include "storage/settings_store.h"
@@ -205,16 +207,73 @@ void SourceManager::publish(bool force) {
   }
 }
 
+// M11c2a: порядок повного стану (контракт v5): STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID, далі TRACK, FOLDER, META, TIME. Порядок задає
+// ListSeq::emitFull (чиста логіка, перевіряється тестом на ПК); тут лише реалізація кроків. LISTID шлеться завжди (id=0 → LISTID,0,0,0,0).
 void SourceManager::emitFullState() {
-  publish(true);
-  Events::media(DeviceState::sd(), DeviceState::usb());
-  char name[33];
-  DeviceState::btName(name, sizeof name);
-  Events::bt(DeviceState::btConnected(), name);
-  Events::scope(scope_);          // M7b: порядок за контрактом: STATE, MEDIA, BT, SCOPE, AUTOSTART, далі інформація джерела
-  Events::autostart(autostart_);
-  ISource* s = src_[(int)cur_];
-  if (s) s->emitInfo();
+  struct Steps {  // локальний клас має доступ до приватних членів SourceManager
+    SourceManager& m;
+    void state() { m.publish(true); }
+    void media() { Events::media(DeviceState::sd(), DeviceState::usb()); }
+    void bt() {
+      char name[33];
+      DeviceState::btName(name, sizeof name);
+      Events::bt(DeviceState::btConnected(), name);
+    }
+    void scope() { Events::scope(m.scope_); }  // M7b
+    void autostart() { Events::autostart(m.autostart_); }
+    void listId() { m.emitListId(); }
+    void info() {
+      ISource* s = m.src_[(int)m.cur_];
+      if (s) s->emitInfo();
+    }
+  } steps{*this};
+  ListSeq::emitFull(steps);
+}
+
+void SourceManager::emitListId() { Events::listId(hub_.id(), hub_.tracks(), hub_.folders(), hub_.truncated()); }
+
+// M11c2a. Список став чинним (finishScan, також Overflow). LISTID — ПЕРЕД TRACK (його шле emitTrackInfo після цього виклику).
+void SourceManager::onListReady(const Playlist& pl, bool truncated) {
+  const uint16_t f = PlaylistLists::Folders(pl).count();
+  const uint16_t id = hub_.onReady(pl, truncated, f);
+  LOGI(TAG, "список: id=%u треків=%u папок(з треками)=%u обрізано=%d", (unsigned)id, (unsigned)pl.tracks(), (unsigned)f, truncated ? 1 : 0);
+#if DBG_CMDS
+  if (!ListCodec::foldersConsistent(PlaylistLists::Folders(pl), f, pl.tracks()))  // суцільність діапазонів, Σ = треків (тимчасово ≈180 Б стека)
+    LOGW(TAG, "список: діапазони папок НЕ суцільні (Σ кількостей ≠ треків)");
+#endif
+  Events::listId(id, pl.tracks(), f, truncated);
+}
+
+// Список власника pl перестав бути чинним: один раз LISTID,0,0,0,0, лише якщо попередній id ≠ 0 (ListHub::onLost).
+void SourceManager::onListLost(const Playlist& pl) {
+  if (!hub_.onLost(&pl)) return;
+  LOGI(TAG, "список втрачено: LISTID,0");
+  Events::listId(0, 0, 0, false);
+}
+
+// M11c2a. LIST/FLIST: усе в задачі app; кадр будується на її стеку (≈275 Б буфер + збирач) і ставиться в lo-чергу ОДИН раз
+// (Link::send: одна спроба; за повної черги чекає ≤ kTxWaitMs, потім витісняє найстаріший і рахує втрату). Носій не читається.
+// c.u1()/c.u2() — аргументи, розібрані роутером (M11c1: перший/кількість; ≥1, кількість ≤ 32).
+void SourceManager::handleList(const Cmd& c) {
+  char buf[ListPage::kBuf];
+  const bool fl = c.id == proto::CmdId::FList;
+#if DBG_CMDS
+  const uint32_t t0 = micros();
+#endif
+  const ListHub::Result r = hub_.serve(fl ? ListCodec::Op::FList : ListCodec::Op::List, cur_, state(), c.u1(), c.u2(), buf);
+#if DBG_CMDS
+  const uint32_t dt = micros() - t0;  // без Link::send (він може чекати місця в черзі)
+#endif
+  if (r.err) {
+    Events::err(r.err, proto::cmdName(c.id));
+    return;
+  }
+  Link::send(buf, r.frameLen, Link::Pri::Lo);
+#if DBG_CMDS
+  if (fl) ldiag_.flist++;
+  else ldiag_.list++;
+  if (dt > ldiag_.maxUs) ldiag_.maxUs = dt;
+#endif
 }
 
 void SourceManager::onMediaChanged() {
@@ -281,9 +340,11 @@ void SourceManager::handle(const Cmd& c) {
     case CmdId::BtForget:  // M7a: у будь-якому стані; результат — подія BT,disconnected,
       g_bt.forget();
       return;
-    case CmdId::List:      // M11c1: аргументи вже розібрані роутером; обробників немає до M11c2 → у будь-якому стані
-    case CmdId::FList:     // (у т.ч. src=off) відповідь ERR,not_implemented,<імʼя>. Стан, джерела й носій не чіпаються.
-    case CmdId::PlayFile:
+    case CmdId::List:      // M11c2a: аргументи розібрані роутером; відповідь — рівно один кадр LIST/FLIST або ERR (handleList)
+    case CmdId::FList:
+      handleList(c);
+      return;
+    case CmdId::PlayFile:  // M11c2b: до того ERR,not_implemented у будь-якому стані (як у M11c1)
       emitErr(Res::NotImpl, proto::cmdName(c.id));
       return;
     default:
@@ -336,5 +397,6 @@ void SourceManager::loop(uint32_t nowMs) {
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
   autostartTick();  // M7b: завершення спроби автостарту
 }
+
 
 

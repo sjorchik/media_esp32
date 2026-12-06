@@ -132,6 +132,7 @@ void SdSource::deactivate() {
 #endif
   if (active_ && (st_ == PlayState::Play || st_ == PlayState::Pause)) saveResume(false);  // позиція ДО зупинки сесії; носія нема — не пишеться
   stopJobs();      // скан, DBG-читання, сесія декодера; після цього файл закрито
+  g_sources.onListLost(pl_);  // M11c2a: зміна src / src=off|bt → список не чинний (LISTID,0 один раз; для SD без USB арена тут не очищується, але список уже не віддається)
   active_ = false;
   st_ = PlayState::Idle;
 #if ENABLE_USB_CH376
@@ -210,6 +211,7 @@ void SdSource::onMedia(MediaEvent ev) {
   if (active_ && !ins && st_ != PlayState::Idle) g_audio.mute();  // тиша одразу, ще до зупинки сесії (ідемпотентно)
   stopJobs();
   pl_.clear();
+  g_sources.onListLost(pl_);  // M11c2a: вставили/вийняли носій → список не чинний (лише якщо це список саме цього обʼєкта: SD і USB мають окремі Playlist)
   scanned_ = false;
   scanRetry_ = 0;
   if (ins && active_ && st_ != PlayState::Idle) {  // страховка: після вставлення стан має бути idle, інакше «play без сесії»
@@ -374,6 +376,7 @@ SourceStatus SdSource::status() const {
 
 void SdSource::startScan() {
   st_ = PlayState::Scan;
+  g_sources.onListLost(pl_);  // M11c2a: арена зараз буде перезаписана — попередній список не чинний (LISTID,0, якщо він був)
   scanned_ = true;
   cur_ = 0;
   tagTrack_ = kNoTag;
@@ -438,6 +441,7 @@ void SdSource::finishScan(Scanner::St r) {
     return;
   }
   if (pl_.tracks() == 0) {
+    g_sources.onListLost(pl_);  // M11c2a: порожній носій — списку немає (id уже 0 після startScan: події не буде)
     st_ = PlayState::Idle;
 #if ENABLE_USB_CH376
     if (prof_.ownsMount) media_.unmount();  // порожня флешка: том закрито (прапорець MEDIA веде UsbPresence)
@@ -448,6 +452,7 @@ void SdSource::finishScan(Scanner::St r) {
 #if ENABLE_USB_CH376
 #endif
   nav_.attach(pl_.permBuf(), pl_.tracks());  // перестановка — у зарезервованому хвості арени
+  g_sources.onListReady(pl_, r == Scanner::St::Overflow);  // M11c2a: LISTID,<id>,… ПЕРЕД TRACK (його шле emitTrackInfo нижче); обрізано = Overflow
   // M5b1: збережений трек із позиції; запису/файлу нема → перший трек за каталогом із нуля. У shuffle він перший у колі.
   uint32_t off = 0, ms = 0;
   uint16_t rt = loadResume(off, ms);
@@ -475,6 +480,7 @@ void SdSource::scanFailed() {
     startScan();
     return;
   }
+  g_sources.onListLost(pl_);  // M11c2a: збій скану — списку немає (id уже 0 після startScan: події не буде)
   st_ = PlayState::Idle;  // якщо носій зник — Removed повідомить hot-plug
   const bool mounted = media_.mounted();
 #if ENABLE_USB_CH376
@@ -1419,4 +1425,5 @@ void SdSource::runDbg() {}
 void SdSource::stallDump() {}
 
 #endif  // DBG_CMDS
+
 

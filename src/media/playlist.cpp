@@ -28,6 +28,16 @@ bool copyStr(const char* s, char* out, size_t cap) {
   return true;
 }
 
+// M11c2a: копіює рядок у out, обрізаючи до cap-1 байтів (завжди з NUL); false лише якщо out порожній або cap == 0
+bool copyClip(const char* s, char* out, size_t cap) {
+  if (!out || !cap) return false;
+  size_t n = strlen(s);
+  if (n > cap - 1) n = cap - 1;
+  memcpy(out, s, n);
+  out[n] = 0;
+  return true;
+}
+
 // Чи шлях папки f дорівнює dir[0..len) ("" = корінь, "/A/B"). Іде від листа до кореня, без буфера.
 bool dirMatches(int f, const char* dir, size_t len) {
   size_t end = len;
@@ -139,6 +149,22 @@ bool Playlist::trackName(uint16_t i, char* out, size_t cap) const {
   return copyStr(p, out, cap);
 }
 
+// M11c2a. Складність та сама, що в trackName: O(log F) + O(i - first) кроків strlen.
+bool Playlist::trackNameClip(uint16_t i, char* out, size_t cap) const {
+  int f = folderOf(i);
+  if (f < 0) return false;
+  Rec r = getRec(f);
+  const char* p = (const char*)s_arena + r.nameOff;
+  p += strlen(p) + 1;  // пропустити імʼя папки
+  for (uint16_t k = i - r.first; k; k--) p += strlen(p) + 1;
+  return copyClip(p, out, cap);
+}
+
+bool Playlist::folderNameClip(int f, char* out, size_t cap) const {
+  if (f < 0 || f >= nFolders_) return false;
+  return copyClip((const char*)s_arena + getRec(f).nameOff, out, cap);
+}
+
 bool Playlist::trackPath(uint16_t i, char* out, size_t cap) const {
   int f = folderOf(i);
   if (f < 0 || !folderPath(f, out, cap)) return false;
@@ -176,3 +202,4 @@ uint16_t Playlist::indexOfPath(const char* path) const {
   }
   return kNone;
 }
+

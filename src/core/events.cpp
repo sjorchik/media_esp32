@@ -5,6 +5,7 @@
 #include "config.h"
 #include "proto/frame.h"
 #include "proto/link.h"
+#include "proto/list_page.h"
 #include "proto/proto_table.h"
 #include "util/log.h"
 
@@ -56,6 +57,13 @@ void Events::autostart(bool on) {
   emit(proto::ev::kAutostart, a, 1, Link::Pri::Hi);
 }
 
+// M11c2a: LISTID будується list_codec.h (без heap), кадр — на стеку (48 Б). Hi: це стан списку (як SCOPE), а не потік імен.
+void Events::listId(uint16_t id, uint16_t tracks, uint16_t folders, bool truncated) {
+  char buf[ListPage::kIdBuf];
+  const size_t len = ListPage::listIdFrame(buf, id, tracks, folders, truncated);
+  if (len) Link::send(buf, len, Link::Pri::Hi);
+}
+
 void Events::quietNoMedia(bool on) { s_quietNoMedia = on; }
 
 void Events::meta(const char* artist, const char* title, const char* album) {
@@ -86,3 +94,4 @@ void Events::err(const char* code, const char* detail) {
   Arg a[] = {Arg::S(code), Arg::T(detail)};
   emit(proto::ev::kErr, a, (detail && *detail) ? 2 : 1, Link::Pri::Hi);
 }
+
