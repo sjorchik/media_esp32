@@ -25,6 +25,7 @@ class ISource {
   virtual Res prev() = 0;
   virtual Res fnext() = 0;
   virtual Res fprev() = 0;
+  virtual Res playFile(uint16_t n) { (void)n; return Res::BadState; }  // M11c1: PLAYFILE (n = глобальний номер з 1); типово BadState, sd/usb перевизначать у c2
   virtual void setRepeat(uint8_t mode) = 0;
   virtual void setShuffle(bool on) = 0;
   virtual void setScope(bool folderOnly) {}  // M7b: 1 = навігація лише в папці поточного треку; для bt/заглушки без ефекту
@@ -41,3 +42,4 @@ class ISource {
   virtual bool wantsFastLoop() const { return false; }
 #endif
 };
+

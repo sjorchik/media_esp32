@@ -5,7 +5,7 @@
 
 enum class SrcId : uint8_t { Off = 0, BT = 1, SD = 2, USB = 3 };
 enum class PlayState : uint8_t { Idle, Scan, Play, Pause, Stop };
-enum class Res : uint8_t { Ok, BadState, BadArg, NoMedia, NotImpl, ReadFail, DecodeFail, BtFail };
+enum class Res : uint8_t { Ok, BadState, BadArg, NoMedia, NotImpl, ReadFail, DecodeFail, BtFail, StaleList };  // StaleList (M11c1) у кінці: значення наявних не змінились
 
 inline const char* srcName(SrcId s) {
   switch (s) {
@@ -35,6 +35,7 @@ inline const char* resCode(Res r) {
     case Res::ReadFail: return proto::errc::kReadFail;
     case Res::DecodeFail: return proto::errc::kDecodeFail;
     case Res::BtFail: return proto::errc::kBtFail;
+    case Res::StaleList: return proto::errc::kStaleList;
     default: return "";
   }
 }

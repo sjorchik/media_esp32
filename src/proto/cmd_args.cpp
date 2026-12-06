@@ -4,6 +4,7 @@
 
 #include "audio/level.h"
 #include "config.h"
+#include "proto/list_codec.h"
 
 namespace proto {
 
@@ -33,6 +34,30 @@ bool parseSInt(const char* s, long& v) {
   return true;
 }
 
+bool parseU32(const char* s, uint32_t& v) {
+  long x = 0;
+  if (!parseUInt(s, x)) return false;  // порожнє, нечислове, «+1», «-1», «0x1», « 1», «1 », >100000 → false
+  v = (uint32_t)x;                     // parseUInt дає лише 0..100000, тож без втрат
+  return true;
+}
+
+bool parseListCmd(CmdId id, const Msg& m, uint16_t& a, uint16_t& b, bool& has2) {
+  ListCodec::Op op;
+  switch (id) {
+    case CmdId::List: op = ListCodec::Op::List; break;
+    case CmdId::FList: op = ListCodec::Op::FList; break;
+    case CmdId::PlayFile: op = ListCodec::Op::PlayFile; break;
+    default: return false;
+  }
+  ListCodec::Args r;
+  const char* const* argv = m.args;
+  if (ListCodec::parseArgs(op, argv, m.argc, m.tooMany, r, parseU32) != ListCodec::Verdict::Ok) return false;
+  a = r.a;
+  b = r.b;
+  has2 = (op != ListCodec::Op::PlayFile) || r.hasB;
+  return true;
+}
+
 bool parseFlag01(const char* s, uint8_t& v) {
   long x = 0;
   if (!parseUInt(s, x) || x > 1) return false;
@@ -57,3 +82,4 @@ bool applyLvl(const Msg& m) {
 }
 
 }  // namespace proto
+

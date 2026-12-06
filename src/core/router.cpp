@@ -61,10 +61,6 @@ void Router::dispatch(char* body, Origin o) {
     if (!strcmp(proto::kCmds[i].name, m.name)) { d = &proto::kCmds[i]; break; }
   }
   if (!d) { Events::err(proto::errc::kUnknownCmd, m.name); return; }
-  if (d->id == CmdId::List || d->id == CmdId::PlayFile) {
-    Events::err(proto::errc::kNotImplemented);
-    return;
-  }
   if (m.tooMany || m.argc < d->minArgs || m.argc > d->maxArgs) {
     Events::err(proto::errc::kBadArg, d->name);
     return;
@@ -110,6 +106,15 @@ void Router::dispatch(char* body, Origin o) {
       c.arg = f;
       break;
     }
+    case CmdId::List:      // M11c1: розбір двох аргументів наявною строгою parseUInt (через proto::parseListCmd), без виконання;
+    case CmdId::FList:     // поганий аргумент → ERR,bad_arg,<імʼя>. Далі Cmd іде в чергу, SourceManager до c2 відповідає not_implemented.
+    case CmdId::PlayFile: {
+      uint16_t a = 0, b = 0;
+      bool has2 = false;
+      if (!proto::parseListCmd(d->id, m, a, b, has2)) { Events::err(proto::errc::kBadArg, d->name); return; }
+      c.setArgs(a, b, has2);
+      break;
+    }
     case CmdId::Lvl:  // M6b: будь-який state і src=off; значення лише в RAM, підтверджень і подій немає
       // Без черги до app: level::setDb() — атомарний байт слота, безпечно з link_rx/console (як DBG,lvl).
       if (!proto::applyLvl(m)) Events::err(proto::errc::kBadArg, d->name);
@@ -119,3 +124,4 @@ void Router::dispatch(char* body, Origin o) {
   }
   post(c);
 }
+

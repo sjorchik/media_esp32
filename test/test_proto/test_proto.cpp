@@ -427,7 +427,7 @@ static void test_cmd_table_matches_contract() {
   // зарезервовані: є в таблиці (роутер відповідає not_implemented), інших команд зверх контракту нема
   TEST_ASSERT_NOT_NULL(findCmd("LIST"));
   TEST_ASSERT_NOT_NULL(findCmd("PLAYFILE"));
-  TEST_ASSERT_EQUAL_size_t(sizeof(want) / sizeof(want[0]) + 2, kCmdCount);  // + LIST, PLAYFILE
+  TEST_ASSERT_EQUAL_size_t(sizeof(want) / sizeof(want[0]) + 3, kCmdCount);  // + LIST, FLIST, PLAYFILE
   TEST_ASSERT_NULL(findCmd("EQ"));    // M6c: EQ видалено з контракту → unknown_cmd
   TEST_ASSERT_NULL(findCmd("play"));  // регістр значущий → unknown_cmd
   TEST_ASSERT_NULL(findCmd("DBG"));   // DBG — лише UART0, не частина контракту

@@ -281,6 +281,11 @@ void SourceManager::handle(const Cmd& c) {
     case CmdId::BtForget:  // M7a: у будь-якому стані; результат — подія BT,disconnected,
       g_bt.forget();
       return;
+    case CmdId::List:      // M11c1: аргументи вже розібрані роутером; обробників немає до M11c2 → у будь-якому стані
+    case CmdId::FList:     // (у т.ч. src=off) відповідь ERR,not_implemented,<імʼя>. Стан, джерела й носій не чіпаються.
+    case CmdId::PlayFile:
+      emitErr(Res::NotImpl, proto::cmdName(c.id));
+      return;
     default:
       break;
   }
@@ -331,4 +336,5 @@ void SourceManager::loop(uint32_t nowMs) {
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
   autostartTick();  // M7b: завершення спроби автостарту
 }
+
 

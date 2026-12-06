@@ -3,11 +3,12 @@
 #include <stdint.h>
 
 // Таблиця команд і подій контракту proto_ver=4 (M7a + M7b). Змінювати лише разом із контрактом.
+// M11c1: у таблиці вже форми v5 (LIST/FLIST/PLAYFILE з арністю), proto_ver при цьому лишається 4 до M11c2; обробників ще немає.
 namespace proto {
 
 enum class CmdId : uint8_t {
   Hello, Get, Src, Play, Pause, Toggle, Stop, Next, Prev, FNext, FPrev,
-  Shuf, Rep, Hb, List, PlayFile,
+  Shuf, Rep, Hb, List, FList, PlayFile,
   Lvl,       // M6b: виконується в роутері одразу (лише RAM), у чергу до app не потрапляє
   BtPair,    // M7a: вікно видимості (лише src=bt); іде в чергу до app
   BtForget,  // M7a: забути телефон і ключі звʼязку (будь-який стан); іде в чергу до app
@@ -38,8 +39,9 @@ inline constexpr CmdDef kCmds[] = {
   {"BTFORGET", 0, 0, CmdId::BtForget},  // M7a: без аргументів; зайві → ERR,bad_arg,BTFORGET
   {"SCOPE",    1, 1, CmdId::Scope},     // M7b: <0|1>; інакше ERR,bad_arg,SCOPE
   {"AUTOSTART", 1, 1, CmdId::Autostart},  // M7b: <0|1>; інакше ERR,bad_arg,AUTOSTART
-  {"LIST",     0, 8, CmdId::List},      // зарезервовано → ERR,not_implemented
-  {"PLAYFILE", 0, 8, CmdId::PlayFile},  // зарезервовано → ERR,not_implemented
+  {"LIST",     2, 2, CmdId::List},      // M11c1: <перший 1..65535>,<кількість 1..32>; до c2 після розбору → ERR,not_implemented,LIST
+  {"FLIST",    2, 2, CmdId::FList},     // M11c1: ті самі правила; до c2 → ERR,not_implemented,FLIST
+  {"PLAYFILE", 1, 2, CmdId::PlayFile},  // M11c1: <n 1..65535>[,<id 0..65535>]; до c2 → ERR,not_implemented,PLAYFILE
 };
 inline constexpr size_t kCmdCount = sizeof(kCmds) / sizeof(kCmds[0]);
 
@@ -59,6 +61,9 @@ inline constexpr const char* kMeta   = "META";
 inline constexpr const char* kTrack  = "TRACK";
 inline constexpr const char* kFolder = "FOLDER";
 inline constexpr const char* kTime   = "TIME";
+inline constexpr const char* kListId = "LISTID";  // M11c1: лише імена для v5 (подій ще не шлемо, proto_ver = 4)
+inline constexpr const char* kList   = "LIST";
+inline constexpr const char* kFlist  = "FLIST";
 inline constexpr const char* kErr    = "ERR";
 inline constexpr const char* kHb     = "HB";
 }  // namespace ev
@@ -73,6 +78,8 @@ inline constexpr const char* kDecodeFail    = "decode_fail";
 inline constexpr const char* kTooManyFiles  = "too_many_files";
 inline constexpr const char* kNotImplemented = "not_implemented";
 inline constexpr const char* kBtFail        = "bt_fail";
+inline constexpr const char* kStaleList     = "stale_list";  // M11c1 (v5): PLAYFILE з id ≠ чинного LISTID
 }  // namespace errc
 
 }  // namespace proto
+
