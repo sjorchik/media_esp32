@@ -27,6 +27,7 @@ class UsbSource final : public ISource {
   Res prev() override { return impl_ ? impl_->prev() : Res::BadState; }
   Res fnext() override { return impl_ ? impl_->fnext() : Res::BadState; }
   Res fprev() override { return impl_ ? impl_->fprev() : Res::BadState; }
+  Res playFile(uint16_t n) override { return impl_ ? impl_->playFile(n) : Res::BadState; }  // M11c2b
   void setRepeat(uint8_t mode) override {
     rep_ = mode <= 2 ? mode : 0;
     if (impl_) impl_->setRepeat(rep_);
@@ -84,3 +85,4 @@ class UsbSource final : public ISource {
 };
 
 #endif  // ENABLE_USB_CH376
+

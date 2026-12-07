@@ -1,4 +1,4 @@
-// M11c1: протокол і маршрутизація LIST / FLIST / PLAYFILE без нової поведінки (proto_ver лишається 4).
+// M11c1: протокол і маршрутизація LIST / FLIST / PLAYFILE без нової поведінки (M11c1: proto_ver лишався 4; з M11c2b = 5).
 // router.cpp у native-збірку не входить (FreeRTOS), тому тут перевіряється все, що з нього винесено в чисті функції:
 //   таблиця kCmds, константи, Cmd (розмір, arg2 до 65535), proto::parseListCmd/parseU32 (ті самі функції, що викликає роутер),
 //   перехресна перевірка екранування list_codec.h із справжнім кодом кадрів (frame.cpp), ISource::playFile за замовчуванням.
@@ -111,7 +111,7 @@ static void test_constants_and_rescodes() {
   TEST_ASSERT_EQUAL_STRING("", resCode(Res::Ok));
   TEST_ASSERT_EQUAL_INT(7, (int)Res::BtFail);
   TEST_ASSERT_EQUAL_INT(8, (int)Res::StaleList);
-  TEST_ASSERT_EQUAL_INT(4, kProtoVer);  // M11c1 proto_ver не піднімає
+  TEST_ASSERT_EQUAL_INT(5, kProtoVer);  // M11c2b: proto_ver 4 → 5 (у M11c1 було 4)
 }
 
 // ---------- Cmd: розмір, арність конструктора, arg2 ----------

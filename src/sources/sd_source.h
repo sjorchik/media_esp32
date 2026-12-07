@@ -43,6 +43,7 @@ class SdSource : public ISource {
   Res prev() override { return nav(Nav::Prev); }
   Res fnext() override { return nav(Nav::FNext); }
   Res fprev() override { return nav(Nav::FPrev); }
+  Res playFile(uint16_t n) override;  // M11c2b: PLAYFILE (n = глобальний номер з 1); перевірки стану/списку робить менеджер, тут захисні
   void setRepeat(uint8_t mode) override { rep_ = mode <= 2 ? mode : 0; }  // застосовується одразу (читає onTrackEnd)
   void setShuffle(bool on) override;                                       // SHUF: звук не переривається
   void setScope(bool folderOnly) override;                                 // M7b: SCOPE; поточний трек не переривається
@@ -188,3 +189,4 @@ class SdSource : public ISource {
   bool rdOpen_ = false;
   uint32_t rdBytes_ = 0, rdBusyUs_ = 0, rdT0_ = 0;
 };
+

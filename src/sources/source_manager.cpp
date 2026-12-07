@@ -276,6 +276,26 @@ void SourceManager::handleList(const Cmd& c) {
 #endif
 }
 
+// M11c2b. PLAYFILE,<n>[,<id>]: порядок перевірок нормативний (синтаксис — роутер) → стан → stale_list → діапазон n. Помилка нічого не змінює.
+// Виконання — ISource::playFile (sd/usb: nav_.jump + playTrack, як NEXT/FNEXT; bt/off до цього місця не доходять: gate → bad_state).
+// Окремої відповіді немає: результат S3 бачить за TRACK/FOLDER/META/TIME/STATE. Нових даних у RAM немає.
+void SourceManager::handlePlayFile(const Cmd& c) {
+  const ListCodec::Ctx x{cur_, state(), hub_.id(), hub_.tracks(), hub_.folders()};
+  const char* err = ListPage::errOf(ListPage::checkPlayFile(x, c.u1(), c.hasArg2 != 0, c.u2()));
+  if (err) {
+    Events::err(err, proto::cmdName(c.id));
+    return;
+  }
+  ISource* s = src_[(int)cur_];
+  if (!s) {  // недосяжно: gate пропускає лише sd/usb; захист
+    emitErr(Res::BadState, proto::cmdName(c.id));
+    return;
+  }
+  const Res r = s->playFile(c.u1());
+  if (r != Res::Ok) emitErr(r, proto::cmdName(c.id));
+  publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив старт треку
+}
+
 void SourceManager::onMediaChanged() {
   Events::media(DeviceState::sd(), DeviceState::usb());
   ISource* s = src_[(int)cur_];
@@ -344,8 +364,8 @@ void SourceManager::handle(const Cmd& c) {
     case CmdId::FList:
       handleList(c);
       return;
-    case CmdId::PlayFile:  // M11c2b: до того ERR,not_implemented у будь-якому стані (як у M11c1)
-      emitErr(Res::NotImpl, proto::cmdName(c.id));
+    case CmdId::PlayFile:  // M11c2b: синтаксис розібрав роутер; далі стан → stale_list → діапазон (handlePlayFile)
+      handlePlayFile(c);
       return;
     default:
       break;
@@ -397,6 +417,7 @@ void SourceManager::loop(uint32_t nowMs) {
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
   autostartTick();  // M7b: завершення спроби автостарту
 }
+
 
 
 

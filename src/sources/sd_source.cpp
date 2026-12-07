@@ -667,6 +667,20 @@ Res SdSource::nav(Nav k) {
 }
 
 
+// M11c2b. PLAYFILE: старт треку n (1..треків, глобальний) з stop/pause/play, як FNEXT/DBG,play. Шлях: nav_.jump → playTrack → startTrack:
+//   n = cur_ → перезапуск з 0 без TRACK/FOLDER/META; інший трек → TRACK, FOLDER, META, TIME; SCOPE=1 і інша папка → fitScope (набір = папка треку n);
+//   SHUF=1 → jump позначає n зіграним (якщо в наборі), commit(Push) → історія PREV; REP не чіпається; rsmWrite — один запис резюме (шлях n, позиція 0).
+// Помилка відкриття/декодування — як у v4 (ERR, автопропуск, kPlayErrStop підряд → stop). Нових NVS-ключів немає.
+Res SdSource::playFile(uint16_t n) {
+  Res r = ready();  // scan → BadState; idle → NoMedia/BadState (менеджер це вже відсіяв; тут захист)
+  if (r != Res::Ok) return r;
+  if (n < 1 || n > pl_.tracks()) return Res::BadArg;
+  errRun_ = 0;       // ручна команда скидає лічильник помилок (як nav)
+  endGuard_.reset();
+  Pick p = nav_.jump((uint16_t)(n - 1), 'p');
+  return playTrack(p.to, p.why, p.act);
+}
+
 // Відкриває файл і запускає сесію. Викликається з app. Нова позиція → події треку (до відкриття файлу).
 // ReadFail = файл не відкрито (рішення про пропуск приймає playTrack).
 Res SdSource::startTrack(uint16_t n, uint32_t off, uint32_t ms) {
@@ -1163,7 +1177,7 @@ void SdSource::dbgNav() {
   }
   LOGI(TAG, "nav: історія(%u):%s", (unsigned)histCnt_, histCnt_ ? buf : " порожньо");
   LOGI(TAG, "nav: причини: N next, P prev, R перезапуск, F fnext, B fprev, p play");
-  LOGI(TAG, "nav: причини: e кінець->наступний, r repeat-1, z кінець списку, x пропуск помилки, d DBG,play");
+  LOGI(TAG, "nav: причини: e кінець->наступний, r repeat-1, z кінець списку, x пропуск помилки, d DBG,play, p PLAYFILE");
   LOGI(TAG, "nav: причини shuffle: S next з кола, H prev по історії, h вперед по історії, P prev за каталогом (історія порожня)");
 }
 
@@ -1425,5 +1439,6 @@ void SdSource::runDbg() {}
 void SdSource::stallDump() {}
 
 #endif  // DBG_CMDS
+
 
 

@@ -424,7 +424,7 @@ static void test_cmd_table_matches_contract() {
     TEST_ASSERT_EQUAL_INT(e.mn, d->minArgs);
     TEST_ASSERT_EQUAL_INT(e.mx, d->maxArgs);
   }
-  // зарезервовані: є в таблиці (роутер відповідає not_implemented), інших команд зверх контракту нема
+  // M11c2b: LIST, FLIST, PLAYFILE реалізовано (v5); інших команд зверх контракту нема
   TEST_ASSERT_NOT_NULL(findCmd("LIST"));
   TEST_ASSERT_NOT_NULL(findCmd("PLAYFILE"));
   TEST_ASSERT_EQUAL_size_t(sizeof(want) / sizeof(want[0]) + 3, kCmdCount);  // + LIST, FLIST, PLAYFILE
@@ -497,7 +497,7 @@ static void test_split_edge_cases() {
 }
 
 
-// ---------------- M6b/M6c/M7a: LVL, proto_ver = 4 ----------------
+// ---------------- M6b/M6c/M7a: LVL, proto_ver = 5 (M11c2b: 4 → 5) ----------------
 
 // Модель роутера до виклику apply*: пошук у таблиці, перевірка арності, далі applyLvl.
 // true — команда прийнята й застосована; false — роутер відповів би ERR,bad_arg,<NAME> (або unknown_cmd).
@@ -524,8 +524,8 @@ static void expectLvl(int bt, int sd, int usb) {
   TEST_ASSERT_EQUAL_INT(usb, level::getDb(level::Slot::Usb));
 }
 
-static void test_proto_ver_is_4() {
-  TEST_ASSERT_EQUAL_INT(4, kProtoVer);
+static void test_proto_ver_is_5() {  // M11c2b: було test_proto_ver_is_4
+  TEST_ASSERT_EQUAL_INT(5, kProtoVer);
   char buf[256];
   Arg a[] = {Arg::T(FW_VERSION), Arg::N(kProtoVer)};  // як Events::ready()
   size_t len = encodeFrame(buf, sizeof buf, "READY", a, 2);
@@ -538,9 +538,9 @@ static void test_proto_ver_is_4() {
   TEST_ASSERT_TRUE(splitBody(s.last, m));
   TEST_ASSERT_EQUAL_STRING("READY", m.name);
   TEST_ASSERT_EQUAL_UINT8(2, m.argc);
-  TEST_ASSERT_EQUAL_STRING("4", m.args[1]);
-  TEST_ASSERT_EQUAL_STRING("1.0.0", FW_VERSION);  // M9: фінальна версія прошивки
-  TEST_ASSERT_EQUAL_STRING("1.0.0", m.args[0]);   // READY,1.0.0,4
+  TEST_ASSERT_EQUAL_STRING("5", m.args[1]);
+  TEST_ASSERT_EQUAL_STRING("1.1.0", FW_VERSION);  // M11c2b: 1.0.0 → 1.1.0 (M9: 1.0.0 — фінальна версія v4)
+  TEST_ASSERT_EQUAL_STRING("1.1.0", m.args[0]);   // READY,1.1.0,5
 }
 
 static void test_parse_ints() {
@@ -563,7 +563,7 @@ static void test_parse_ints() {
   TEST_ASSERT_FALSE(parseSInt(nullptr, v));
 }
 
-// HELLO: чужа версія (зокрема стара 1, 2 і 3) → лише READY; наша 4 → READY + повний стан (його шле app).
+// HELLO: чужа версія (зокрема стара 1, 2, 3 і 4) → лише READY; наша 5 → READY + повний стан (його шле app).
 static void test_hello_version_policy() {
   long v = 0;
   TEST_ASSERT_TRUE(helloVerdict("1", kProtoVer, v) == HelloVerdict::ReadyOnly);
@@ -572,9 +572,11 @@ static void test_hello_version_policy() {
   TEST_ASSERT_EQUAL_INT(2, (int)v);
   TEST_ASSERT_TRUE(helloVerdict("3", kProtoVer, v) == HelloVerdict::ReadyOnly);  // M7a: v3 застаріла
   TEST_ASSERT_EQUAL_INT(3, (int)v);
-  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::Full);
+  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::ReadyOnly);  // M11c2b: v4 застаріла (було Full)
   TEST_ASSERT_EQUAL_INT(4, (int)v);
-  TEST_ASSERT_TRUE(helloVerdict("5", kProtoVer, v) == HelloVerdict::ReadyOnly);
+  TEST_ASSERT_TRUE(helloVerdict("5", kProtoVer, v) == HelloVerdict::Full);        // M11c2b: наша версія (було ReadyOnly)
+  TEST_ASSERT_EQUAL_INT(5, (int)v);
+  TEST_ASSERT_TRUE(helloVerdict("6", kProtoVer, v) == HelloVerdict::ReadyOnly);
   TEST_ASSERT_TRUE(helloVerdict("0", kProtoVer, v) == HelloVerdict::ReadyOnly);
   TEST_ASSERT_TRUE(helloVerdict("abc", kProtoVer, v) == HelloVerdict::BadArg);
   TEST_ASSERT_TRUE(helloVerdict("", kProtoVer, v) == HelloVerdict::BadArg);
@@ -761,8 +763,8 @@ static void test_bt_cmd_bad_arg_and_unknown() {
   TEST_ASSERT_EQUAL_STRING("$ERR,bad_arg,BTFORGET*12\n", buf);
 }
 
-static void test_hello_3_is_foreign_in_v4() {
-  // Повний шлях: кадр HELLO,3 → парсер → вердикт: лише READY (без стану й ERR); HELLO,4 → повний стан.
+static void test_hello_3_is_foreign_in_v4() {  // M11c2b: назву лишено, щоб не чіпати реєстр; тепер перевіряє v5
+  // Повний шлях: кадр HELLO,3 → парсер → вердикт: лише READY (без стану й ERR); HELLO,5 → повний стан; HELLO,4 теж чужа.
   char buf[64];
   const char* b3 = "HELLO,3";
   snprintf(buf, sizeof buf, "$%s*%02X\n", b3, xorSum(b3, strlen(b3)));
@@ -777,7 +779,9 @@ static void test_hello_3_is_foreign_in_v4() {
   TEST_ASSERT_TRUE(helloVerdict(m.args[0], kProtoVer, v) == HelloVerdict::ReadyOnly);
   TEST_ASSERT_EQUAL_INT(3, (int)v);
   TEST_ASSERT_EQUAL_STRING("$HELLO,4*5A\n", (snprintf(buf, sizeof buf, "$HELLO,4*%02X\n", xorSum("HELLO,4", 7)), buf));
-  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::Full);
+  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::ReadyOnly);  // M11c2b: HELLO,4 → лише READY,5
+  TEST_ASSERT_EQUAL_STRING("$HELLO,5*5B\n", (snprintf(buf, sizeof buf, "$HELLO,5*%02X\n", xorSum("HELLO,5", 7)), buf));
+  TEST_ASSERT_TRUE(helloVerdict("5", kProtoVer, v) == HelloVerdict::Full);
 }
 
 static void test_v4_has_m7b_commands() {
@@ -785,7 +789,7 @@ static void test_v4_has_m7b_commands() {
   TEST_ASSERT_NOT_NULL(findCmd("AUTOSTART"));
   TEST_ASSERT_NOT_NULL(findCmd("BTPAIR"));
   TEST_ASSERT_NOT_NULL(findCmd("BTFORGET"));
-  TEST_ASSERT_EQUAL_INT(4, kProtoVer);  // proto_ver лишається 4
+  TEST_ASSERT_EQUAL_INT(5, kProtoVer);  // M11c2b: proto_ver 5 (SCOPE/AUTOSTART із v4 лишаються)
   TEST_ASSERT_TRUE(findCmd("SCOPE")->id == CmdId::Scope);
   TEST_ASSERT_TRUE(findCmd("AUTOSTART")->id == CmdId::Autostart);
   TEST_ASSERT_EQUAL_STRING("SCOPE", cmdName(CmdId::Scope));
@@ -908,7 +912,7 @@ int main(int, char**) {
   RUN_TEST(test_arity_model);
   RUN_TEST(test_errc_codes_match_contract);
   RUN_TEST(test_split_edge_cases);
-  RUN_TEST(test_proto_ver_is_4);
+  RUN_TEST(test_proto_ver_is_5);
   RUN_TEST(test_parse_ints);
   RUN_TEST(test_hello_version_policy);
   RUN_TEST(test_lvl_valid);
@@ -928,4 +932,5 @@ int main(int, char**) {
   RUN_TEST(test_parse_flag01);
   return UNITY_END();
 }
+
 

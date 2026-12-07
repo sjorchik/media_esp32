@@ -46,6 +46,7 @@ class SourceManager {
   void publish(bool force);          // STATE при зміні + політика мʼюту DAC
   void emitErr(Res r, const char* detail);
   void handleList(const Cmd& c);     // M11c2a: LIST/FLIST: рівно один кадр у lo-чергу або ERR; лише з RAM-арени
+  void handlePlayFile(const Cmd& c); // M11c2b: PLAYFILE: перевірки (ListPage::checkPlayFile) → ISource::playFile
   void emitListId();                 // LISTID за чинним списком (повний стан)
 #if ENABLE_USB_CH376
   void presenceTick(uint32_t nowMs);  // M4c2: фонова присутність USB-флешки і MEDIA usb при зміні
@@ -73,4 +74,5 @@ class SourceManager {
   ListDiag ldiag_ = {0, 0, 0};               // M11c2a: лише діагностичні збірки: +8 Б
 #endif
 };
+
 

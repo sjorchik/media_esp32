@@ -4,6 +4,7 @@
 
 #include "proto/frame.h"       // proto::xorSum
 #include "proto/list_codec.h"
+#include "proto/proto_table.h"  // M11c2b: errc::* для errOf
 
 // M11c2a. Побудова кадрів списку «на місці» (один буфер) і перевірка діапазонів. Без Arduino, FreeRTOS і heap.
 // Буфер сторінки: buf[0] = '$', BODY з buf[1], далі «*XX\n». list_codec.h вимагає від буфера BODY ємності kBufCap (274),
@@ -64,4 +65,30 @@ inline ListCodec::Verdict check(ListCodec::Op op, const ListCodec::Ctx& c, uint1
   return Verdict::Ok;
 }
 
+// M11c2b. PLAYFILE після розбору аргументів роутером (синтаксис і арність уже перевірено, n ≥ 1): стан -> список -> id -> діапазон n.
+// Нормативний порядок розд. 4 контракту; збігається з ListCodec::decide(Op::PlayFile) (перевіряється тестом). hasId = id задано (id = 0 теж «задано»).
+inline ListCodec::Verdict checkPlayFile(const ListCodec::Ctx& c, uint16_t n, bool hasId, uint16_t id) {
+  using ListCodec::Verdict;
+  if (n < 1) return Verdict::BadArg;
+  Verdict v = ListCodec::gate(ListCodec::Op::PlayFile, c.src, c.st);
+  if (v != Verdict::Ok) return v;
+  if (c.tracks == 0 || c.listId == 0) return Verdict::NoMedia;
+  if (hasId && id != c.listId) return Verdict::StaleList;  // нічого не змінюється, навіть якщо n поза списком
+  if (n > c.tracks) return Verdict::BadArg;
+  return Verdict::Ok;
+}
+
+// Verdict -> код ERR (nullptr для Ok).
+inline const char* errOf(ListCodec::Verdict v) {
+  using ListCodec::Verdict;
+  switch (v) {
+    case Verdict::Ok: return nullptr;
+    case Verdict::BadState: return proto::errc::kBadState;
+    case Verdict::NoMedia: return proto::errc::kNoMedia;
+    case Verdict::StaleList: return proto::errc::kStaleList;
+    default: return proto::errc::kBadArg;
+  }
+}
+
 }  // namespace ListPage
+

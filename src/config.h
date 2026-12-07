@@ -21,8 +21,8 @@
 //  BT-колбеки (інші задачі) лише кладуть події в Inbox під spinlock; решту робить app.
 // ============================================================
 
-#define FW_VERSION "1.0.0"  // M9: єдине місце версії прошивки (READY,<fw>,<proto>; банер релізу додає суфікс -release)
-inline constexpr int kProtoVer = 4;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,)
+#define FW_VERSION "1.1.0"  // M11c2b: 1.0.0 → 1.1.0 (proto 5); M9: єдине місце версії прошивки (READY,<fw>,<proto>; банер релізу додає суфікс -release)
+inline constexpr int kProtoVer = 5;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,; M11c2b: 4→5, LIST/FLIST/PLAYFILE, події LISTID/LIST/FLIST, stale_list)
 
 // ---- M7b: типові значення налаштувань, що зберігаються в NVS (set_v1, формат v2) ----
 inline constexpr uint8_t kScopeDefault = 0;      // SCOPE: 0 = навігація по всьому носію
@@ -527,5 +527,6 @@ inline constexpr uint32_t kAudioUnmuteRetryWaitMs = 100;  // повтор unmute
 inline constexpr uint32_t kAudioUnmuteRetryGapMs = 250;   // пауза між повторами
 inline constexpr uint8_t  kAudioUnmuteRetryMax = 5;       // скільки повторів; далі здаємось (DAC лишається замʼюченим до наступної зміни стану/треку)
 inline constexpr uint32_t kAudioUnmuteLockWaitMs = 2000;  // AudioOut::unmute(): мʼютекс, коли DAC ще замʼючений (див. примітку в audio_out.cpp)
+
 
 

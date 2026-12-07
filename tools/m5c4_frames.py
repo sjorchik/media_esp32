@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""M5c4/M5c4b/M6b/M6c/M7a/M7b: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=4) на залізі.
+"""M5c4/M5c4b/M6b/M6c/M7a/M7b/M11c2b: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=5) на залізі.
 
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля:
   адаптер TX -> GPIO32 (RX модуля), адаптер RX <- GPIO33 (TX модуля), спільна земля.
@@ -11,8 +11,10 @@ S3 має бути ВІДКЛЮЧЕНИЙ від GPIO32/33 (див. hwcheck_M5c4
 Код виходу 0 — немає FAIL; 1 — є FAIL; 2 — не вдалось відкрити порт / не зайшла передумова.
 Сценарії eq_lvl / eq_lvl_bad (M6b, M6c) працюють лише з LVL і лишають LVL 0 дБ; кадри EQ (видалено у v3) дають ERR,unknown_cmd,EQ.
 Застосовані значення LVL видно лише в UART0 (DBG,lvl).
-M9: READY має нести fw=1.0.0 (FW_VERSION нижче, прапор --fw), інакше sc_hello і sc_hello_wrong_ver дають FAIL.
-M7a (v4): HELLO,1/2/3 — чужі версії (лише READY,<fw>,4). Сценарії bt_pair_state, bt_forget, bt_pair перевіряють BTPAIR/BTFORGET
+M11c2b (v5): READY,1.1.0,5; HELLO,1/2/3/4 — чужі версії (лише READY), HELLO,5 — READY + повний стан із LISTID (при src=off LISTID,0,0,0,0).
+Сценарій not_implemented тепер перевіряє v5: LIST/FLIST/PLAYFILE більше не not_implemented (src=off → bad_state, синтаксис → bad_arg); невідома команда → unknown_cmd.
+M9: READY має нести fw=1.1.0 (FW_VERSION нижче, прапор --fw), інакше sc_hello і sc_hello_wrong_ver дають FAIL.
+M7a (v4): HELLO,1/2/3 — чужі версії (лише READY,<fw>,<proto>). Сценарії bt_pair_state, bt_forget, bt_pair перевіряють BTPAIR/BTFORGET
 і події BT,pairing, / BT,disconnected, БЕЗ телефона (телефон поблизу, що вже підключений або парується, їх зіпсує: вимкніть BT на телефоні).
 Вони стирають збережений телефон модуля (BTFORGET) і лишають модуль у SRC,off.
 M7b (v4, частина 2): сценарій scope_autostart (без носія) перевіряє SCOPE/AUTOSTART — bad_arg, відлуння лише при зміні, повний
@@ -34,8 +36,8 @@ except ImportError:  # пояснення замість traceback
     serial = None
 
 MAX_FRAME = 255
-FW_VERSION = "1.0.0"  # M9: очікувана версія прошивки в READY,<fw>,<proto> (перевизначається --fw)
-PROTO_VER = 4  # M7b: SCOPE, AUTOSTART (ще v4); M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
+FW_VERSION = "1.1.0"  # M11c2b: 1.0.0 → 1.1.0; M9: очікувана версія прошивки в READY,<fw>,<proto> (перевизначається --fw)
+PROTO_VER = 5  # M11c2b: v4 → v5 (LIST, FLIST, PLAYFILE, LISTID у повному стані); M7b: SCOPE, AUTOSTART (ще v4); M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
 
 
 # ---------------------------------------------------------------- кадри
@@ -262,7 +264,7 @@ def sc_precond(ctx):
     settle(ctx, 1.5)
     fr = cmd(ctx, "GET")
     ok, d = expect(fr, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None]),
-                        ("SCOPE", [None]), ("AUTOSTART", [None])])  # M7b: SCOPE і AUTOSTART у повному стані
+                        ("SCOPE", [None]), ("AUTOSTART", [None]), ("LISTID", ["0", "0", "0", "0"])])  # M7b: SCOPE і AUTOSTART; v5: LISTID у повному стані
     if not ok:
         return FAIL, "після SRC,off GET: " + d
     st = fr[0].args
@@ -367,11 +369,21 @@ def sc_bad_arg(ctx):
 
 
 def sc_not_implemented(ctx):
-    for body in ("LIST,0,10", "LIST", "PLAYFILE,3", "PLAYFILE"):
-        ok, d = expect(cmd(ctx, body), [("ERR", ["not_implemented"])])
+    """v5 (M11c2b): LIST/FLIST/PLAYFILE реалізовано, not_implemented їх більше не стосується. Без носія (src=off): синтаксис → bad_arg,
+    коректні запити → bad_state (стан раніше за id: PLAYFILE,3,1 теж bad_state); невідома команда → unknown_cmd."""
+    for body, nm in (("LIST,0,10", "LIST"), ("LIST", "LIST"), ("LIST,1", "LIST"), ("LIST,1,33", "LIST"), ("FLIST,0,1", "FLIST"),
+                     ("PLAYFILE", "PLAYFILE"), ("PLAYFILE,0", "PLAYFILE"), ("PLAYFILE,+1", "PLAYFILE"), ("PLAYFILE,1,2,3", "PLAYFILE")):
+        ok, d = expect(cmd(ctx, body), [("ERR", ["bad_arg", nm])])
         if not ok:
             return FAIL, "%s: %s" % (body, d)
-    return PASS, "LIST/PLAYFILE → ERR,not_implemented"
+    for body, nm in (("LIST,1,5", "LIST"), ("FLIST,1,1", "FLIST"), ("PLAYFILE,3", "PLAYFILE"), ("PLAYFILE,3,1", "PLAYFILE")):
+        ok, d = expect(cmd(ctx, body), [("ERR", ["bad_state", nm])])
+        if not ok:
+            return FAIL, "%s: %s" % (body, d)
+    ok, d = expect(cmd(ctx, "NOSUCHCMD"), [("ERR", ["unknown_cmd", "NOSUCHCMD"])])
+    if not ok:
+        return FAIL, "NOSUCHCMD: " + d
+    return PASS, "src=off: LIST/FLIST/PLAYFILE → bad_arg (синтаксис, 9 випадків) / bad_state (4 випадки), not_implemented немає; невідома команда → unknown_cmd"
 
 
 def sc_off_controls(ctx):
@@ -386,7 +398,7 @@ def sc_hello(ctx):
     fr = cmd(ctx, "HELLO,%d" % PROTO_VER)
     ok, d = expect(fr, [("READY", [None, str(PROTO_VER)]), ("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]]),
                         ("MEDIA", [None, None]), ("BT", [None, None]),
-                        ("SCOPE", [ctx.base["scope"]]), ("AUTOSTART", [ctx.base["autostart"]])])  # M7b
+                        ("SCOPE", [ctx.base["scope"]]), ("AUTOSTART", [ctx.base["autostart"]]), ("LISTID", ["0", "0", "0", "0"])])  # M7b; v5: LISTID
     if not ok:
         return FAIL, "HELLO,%d: %s" % (PROTO_VER, d)
     if not fr[0].args[0]:
@@ -398,9 +410,9 @@ def sc_hello(ctx):
 
 
 def sc_hello_wrong_ver(ctx):
-    """HELLO,1, HELLO,2 і HELLO,3 (чужа proto_ver; v3 застаріла після M7a) → лише READY,<fw>,4: без STATE/MEDIA/BT і без ERR (Q2); HELLO,abc / HELLO, → bad_arg."""
+    """HELLO,1..4 (чужа proto_ver; v4 застаріла після M11c2b) → лише READY,<fw>,5: без STATE/MEDIA/BT і без ERR (Q2); HELLO,abc / HELLO, → bad_arg."""
     fw = None
-    for ver in (1, 2, 3):
+    for ver in (1, 2, 3, 4):
         fr = cmd(ctx, "HELLO,%d" % ver)
         ok, d = expect(fr, [("READY", [None, str(PROTO_VER)])])
         if not ok:
@@ -414,13 +426,13 @@ def sc_hello_wrong_ver(ctx):
         ok2, d2 = expect(cmd(ctx, body), [("ERR", ["bad_arg", "HELLO"])])
         if not ok2:
             return FAIL, "%s: %s" % (body, d2)
-    return PASS, "HELLO,1, HELLO,2 і HELLO,3 → лише READY(fw=%s,proto=%d); HELLO,abc і HELLO, → ERR,bad_arg,HELLO" % (fw, PROTO_VER)
+    return PASS, "HELLO,1..4 → лише READY(fw=%s,proto=%d); HELLO,abc і HELLO, → ERR,bad_arg,HELLO" % (fw, PROTO_VER)
 
 
 def sc_get(ctx):
     fr = cmd(ctx, "GET")
     ok, d = expect(fr, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None]),
-                        ("SCOPE", [None]), ("AUTOSTART", [None])])  # M7b
+                        ("SCOPE", [None]), ("AUTOSTART", [None]), ("LISTID", ["0", "0", "0", "0"])])  # M7b; v5: LISTID
     if not ok:
         return FAIL, d
     m, b = fr[1].args, fr[2].args
@@ -565,7 +577,7 @@ def get_unchanged(ctx):
     """GET після LVL: у STATE/MEDIA/BT нічого не додано, shuf/rep ті самі."""
     fr = cmd(ctx, "GET")
     ok, d = expect(fr, [("STATE", ["off", "idle", ctx.base["shuf"], ctx.base["rep"]]), ("MEDIA", [None, None]), ("BT", [None, None]),
-                        ("SCOPE", [ctx.base["scope"]]), ("AUTOSTART", [ctx.base["autostart"]])])  # M7b
+                        ("SCOPE", [ctx.base["scope"]]), ("AUTOSTART", [ctx.base["autostart"]]), ("LISTID", ["0", "0", "0", "0"])])  # M7b; v5: LISTID
     if not ok:
         return False, "GET після LVL: " + d
     if len(fr[0].args) != 4 or len(fr[1].args) != 2:
@@ -725,15 +737,15 @@ def sc_scope_autostart(ctx):
         ok, d = expect(cmd(ctx, "AUTOSTART,x"), [("ERR", ["bad_arg", "AUTOSTART"])])
         if not ok:
             return FAIL, "AUTOSTART,x: " + d
-        # повний стан після зміни: GET і HELLO віддають нові значення в порядку STATE, MEDIA, BT, SCOPE, AUTOSTART
+        # повний стан після зміни: GET і HELLO віддають нові значення в порядку STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID (v5)
         send(ctx, "SCOPE," + s1)
         send(ctx, "AUTOSTART," + a1)
         settle(ctx, 0.6)
         for body in ("GET", "HELLO,%d" % PROTO_VER):
             fr = cmd(ctx, body)
-            tail = fr[-5:]  # HELLO додає ще READY попереду
+            tail = fr[-6:]  # HELLO додає ще READY попереду (v5: шість кадрів, останній LISTID)
             ok, d = expect(tail, [("STATE", ["off", "idle", None, None]), ("MEDIA", [None, None]), ("BT", [None, None]),
-                                  ("SCOPE", [s1]), ("AUTOSTART", [a1])])
+                                  ("SCOPE", [s1]), ("AUTOSTART", [a1]), ("LISTID", ["0", "0", "0", "0"])])
             if not ok:
                 return FAIL, "%s після зміни: %s" % (body, d)
         return PASS, "SCOPE/AUTOSTART: відлуння лише при зміні, bad_arg без наслідків, повний стан (scope=%s autostart=%s) на GET і HELLO" % (s1, a1)
@@ -979,7 +991,7 @@ SCENARIOS = [
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="M5c4/M7b: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=4")
+    ap = argparse.ArgumentParser(description="M5c4/M7b: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=5")
     ap.add_argument("port", nargs="?", help="COM-порт USB-UART адаптера, напр. COM7")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--fw", default=FW_VERSION, help="очікувана версія прошивки в READY (за замовч. %s)" % FW_VERSION)
@@ -1046,4 +1058,5 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
