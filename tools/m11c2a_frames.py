@@ -28,7 +28,7 @@ ROWS = [
     ("HELLO,4 (чужа версія)", "HELLO,4", "лише READY,1.1.0,5 (без стану й ERR)"),
     ("GET", "GET", "те саме без READY"),
     ("src=sd", "SRC,sd", "STATE,sd,scan; після скану LISTID,<id>,… ПЕРЕД TRACK"),
-    ("src=usb", "SRC,usb", "STATE,usb,scan; після скану (8–14 с) LISTID,<id>,… ПЕРЕД TRACK"),
+    ("src=usb", "SRC,usb", "STATE,usb,scan; після скану (чекати LISTID≠0 або STATE,usb,play|idle, доки йде HB; контракт, розд. 6) LISTID,<id>,… ПЕРЕД TRACK"),
     ("src=bt", "SRC,bt", "LISTID,0,0,0,0 (якщо був чинний список), STATE,bt,…"),
     ("src=off", "SRC,off", "LISTID,0,0,0,0 (якщо був чинний список), STATE,off,idle"),
     ("LIST,1,16", "LIST,1,16", "один кадр LIST,<id>,1,<n≥1>,імена… (n ≤ 16)"),

@@ -1,5 +1,11 @@
 # hwcheck_final: фінальні перевірки релізу (M10)
 
+## Умови проведення
+- Телефон підключений до модуля, грає, лежить поруч (≤30 см від пристрою), екран вимкнений, інших застосунків немає.
+- Велика флешка (≈1 200 треків) у гнізді.
+- Для `release_check` — SD-картка з ≥2 папками; після нього збереженого телефона стерто (`BTFORGET`), тож спарити заново (`DBG,bt,pair` на консолі або `BTPAIR`).
+- Крок 1 (`m9b_bt_switch`) запускати з `--state-timeout 60`: типові 5 с дають хибні «завислі» на USB із великою флешкою.
+
 Порти: `COM7` — UART1 (контракт): USB-UART адаптер, адаптер TX→GPIO32, RX←GPIO33, GND, 921600, **S3 відʼєднано**. `COM5` — UART0 (консоль, 460800): штатний USB плати; через нього ж прошиваються діагностичні env. Один COM-порт одночасно тримає лише один процес: `pio device monitor` і сторонні скрипти на `COM5`/`COM7` закрити. Команди — PowerShell з кореня проєкту; один раз: `pip install pyserial`, `chcp 65001`.
 
 **Найпростіше — оркестратор** (веде крок за кроком, питає Enter перед прошивкою й запуском, зберігає логи у `logs\`, у кінці дає таблицю PASS/FAIL/INFO):
@@ -21,7 +27,7 @@ python tools\final_check.py --step all
 - Умови: телефон спарений, **підключений і грає**; велика флешка вставлена; BT на телефоні сам перепідключається. Прогін довгий (орієнтовно 2,5–4 год; це оцінка за параметрами скрипта, не вимір). Лог UART0 пише сам `m9b_bt_switch` (`--uart0-log`: він відкриває `COM5` сам), окремий `uart0_capture.py` паралельно **не запускати**: порт один. Файл дописується рядок за рядком, тож при обриві прогону все, що було, лишається.
 - Команда:
 ```
-python tools\m9b_bt_switch.py --ctl COM7 --dbg COM5 --iters 1000 --to both --log logs\final_panic_manual.log --uart0-log logs\final_panic_manual_uart0.log
+python tools\m9b_bt_switch.py --ctl COM7 --dbg COM5 --iters 1000 --to both --state-timeout 60 --log logs\final_panic_manual.log --uart0-log logs\final_panic_manual_uart0.log
 Select-String -Path logs\final_panic_manual_uart0.log -Pattern "Guru Meditation|Backtrace:|abort\(\)|assert failed|panic'ed"
 (Select-String -Path logs\final_panic_manual_uart0.log -Pattern "медіамодуль WROOM").Count
 ```
@@ -66,6 +72,7 @@ python tools\m5c5_src_stress.py --ctl COM7 --dbg COM5 --cycles 100 --seed 3 --us
 
 ## 5. Теги й коміт (виконує власник; оркестратор git не запускає)
 - Умови: усі обовʼязкові кроки 1–3 мають PASS (`python tools\final_check.py --step all` закінчився кодом 0).
+- Історична довідка: команда нижче — для `release-1` (fw 1.0.0, proto 4). Для `release-2` (fw 1.1.0, proto 5) назву тегу й текст повідомлення задає власник.
 - Команда:
 ```
 git add -A; git commit -m "M9b"; git tag m9b-ok; git tag -a release-1 -m "media module 1.0.0, proto 4"; git push origin main --tags
