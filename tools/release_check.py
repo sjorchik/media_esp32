@@ -5,7 +5,7 @@
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля: адаптер TX -> GPIO32, адаптер RX <- GPIO33, GND; S3 ВІДʼЄДНАНИЙ;
 телефон поблизу має мати вимкнений Bluetooth (потік BTPAIR/BTFORGET перевіряється без телефона). 921600 8N1.
 
-  python tools/release_check.py COMx [--usb] [--fw 1.0.0] [--idle-secs 60] [--repeat 3] [--cycles 10]
+  python tools/release_check.py COMx [--usb] [--fw 1.1.0] [--idle-secs 60] [--repeat 3] [--cycles 10]
   python tools/release_check.py --selftest        (самотест на імітованому модулі, без портів)
 
 Етапи (кожна перевірка — рядок єдиної таблиці PASS/FAIL/SKIP/INFO у кінці):
@@ -13,9 +13,9 @@
                  без --usb: --usb-expected 0, з --usb: --usb-expected 1 --usb-flash (флешка з mp3 має стояти в гнізді);
                  src_sd_nomedia[_repeat] і scope_nav дають SKIP, якщо немає вийнятої картки / картки з ≥2 папками (як і раніше)
   2 m4c2_hotplug (лише з --usb, інтерактивно: скрипт просить вставити/вийняти флешку) insert/remove, src_latency, cmd_latency
-  3 ready        HELLO,4 → перший кадр РІВНО READY,<fw>,4 (fw = 1.0.0), далі повний стан
-  4 get_full     GET при src=off: рівно STATE, MEDIA, BT, SCOPE, AUTOSTART; з активним джерелом (usb з --usb, інакше sd, якщо картка є;
-                 інакше SKIP): далі TRACK, FOLDER, META, TIME у цьому порядку
+  3 ready        HELLO,5 → перший кадр РІВНО READY,<fw>,5 (fw = 1.1.0), далі повний стан (з LISTID)
+  4 get_full     GET при src=off: рівно STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID (0,0,0,0); з активним джерелом (usb з --usb, інакше sd, якщо картка є;
+                 інакше SKIP): далі TRACK, FOLDER, META, TIME у цьому порядку (LISTID — перед TRACK)
   5 scope_echo   відлуння SCOPE/AUTOSTART лише при зміні, bad_arg, повний стан на GET/HELLO (сценарій scope_autostart із m5c4_frames;
                  тимчасово міняє SCOPE/AUTOSTART у NVS і відновлює їх)
   6 bt_flow      BTPAIR/BTFORGET без телефона (bt_pair_state, bt_forget, bt_pair із m5c4_frames; BTFORGET стирає збереженого телефона)
@@ -36,7 +36,7 @@ import m5c4_frames as M  # noqa: E402
 
 PASS, FAIL, SKIP, INFO = M.PASS, M.FAIL, M.SKIP, M.INFO
 OWN_STAGES = {"scope_autostart", "bt_pair_state", "bt_forget", "bt_pair", "final"}  # у m5c4-етапі пропускаємо: йдуть окремо
-FULL_ACTIVE = ["STATE", "MEDIA", "BT", "SCOPE", "AUTOSTART", "TRACK", "FOLDER", "META", "TIME"]
+FULL_ACTIVE = ["STATE", "MEDIA", "BT", "SCOPE", "AUTOSTART", "LISTID", "TRACK", "FOLDER", "META", "TIME"]
 
 
 class Table:
@@ -73,27 +73,29 @@ def run_scn(tbl, stage, ctx, name, fn):
 
 # ---------------------------------------------------------------- власні перевірки
 def check_ready(ctx, fw):
-    """HELLO,4 → перший не-HB кадр РІВНО READY,<fw>,4; далі STATE (повний стан)."""
+    """HELLO,5 → перший не-HB кадр РІВНО READY,<fw>,5; далі STATE (повний стан, v5: з LISTID)."""
     fr = M.cmd(ctx, "HELLO,%d" % M.PROTO_VER)
     if not fr:
         return FAIL, "HELLO,%d без відповіді" % M.PROTO_VER
     if not M.match(fr[0], "READY", [fw, str(M.PROTO_VER)]) or len(fr[0].args) != 2:
         return FAIL, "очікувалось READY,%s,%d першим кадром, отримано: %s" % (fw, M.PROTO_VER, M.fmt(fr[:3]))
-    if len(fr) < 6 or [f.name for f in fr[1:6]] != FULL_ACTIVE[:5]:
-        return FAIL, "після READY очікувався повний стан STATE, MEDIA, BT, SCOPE, AUTOSTART: %s" % M.fmt(fr[1:7])
+    if len(fr) < 7 or [f.name for f in fr[1:7]] != FULL_ACTIVE[:6]:
+        return FAIL, "після READY очікувався повний стан STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID: %s" % M.fmt(fr[1:8])
     return PASS, "READY,%s,%d + повний стан" % (fw, M.PROTO_VER)
 
 
 def check_get_off(ctx):
-    """GET при src=off: рівно п'ять кадрів у порядку STATE, MEDIA, BT, SCOPE, AUTOSTART (без TRACK/FOLDER/META/TIME)."""
+    """GET при src=off: рівно шість кадрів у порядку STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID (без TRACK/FOLDER/META/TIME)."""
     M.send(ctx, "SRC,off")
     M.settle(ctx, 1.5)
     fr = M.cmd(ctx, "GET")
     names = [f.name for f in fr]
-    if names != FULL_ACTIVE[:5]:
-        return FAIL, "очікувалось %s, отримано %s" % (FULL_ACTIVE[:5], M.fmt(fr))
+    if names != FULL_ACTIVE[:6]:
+        return FAIL, "очікувалось %s, отримано %s" % (FULL_ACTIVE[:6], M.fmt(fr))
     if fr[0].args[:2] != ["off", "idle"]:
         return FAIL, "STATE має бути off,idle: " + fr[0].text()
+    if fr[5].args != ["0", "0", "0", "0"]:
+        return FAIL, "LISTID при src=off має бути 0,0,0,0: " + fr[5].text()
     return PASS, "src=off: " + M.fmt(fr)
 
 
@@ -107,7 +109,7 @@ def first_order(frames):
 
 
 def check_get_active(ctx, src, play_timeout=30.0):
-    """SRC,<src> → STATE,<src>,play; GET → STATE, MEDIA, BT, SCOPE, AUTOSTART, TRACK, FOLDER, META, TIME (порядок першої появи)."""
+    """SRC,<src> → STATE,<src>,play; GET → STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID, TRACK, FOLDER, META, TIME (порядок першої появи)."""
     mark = ctx.rx.count()
     M.send(ctx, "SRC,%s" % src)
     end = time.monotonic() + play_timeout
@@ -322,13 +324,14 @@ class FakeSerial:
 class FakeModule(threading.Thread):
     """Імітує поведінку модуля за контрактом (лише те, що потрібне вибраним сценаріям). fw/reboot_at — для негативних тестів."""
 
-    def __init__(self, ser, fw="1.0.0", sd=0, usb=0, usb_state_order=None, reboot_after=None, drop_hb_after=None):
+    def __init__(self, ser, fw="1.1.0", sd=0, usb=0, usb_state_order=None, reboot_after=None, drop_hb_after=None):
         super().__init__(daemon=True)
         self.ser, self.fw, self.sd, self.usb = ser, fw, sd, usb
         self.order = usb_state_order  # None — правильний порядок GET; список — підміна порядку (негативний тест)
         self.reboot_after, self.drop_hb_after = reboot_after, drop_hb_after
         self.src, self.state, self.shuf, self.rep, self.scope, self.auto = "off", "idle", "0", "0", "0", "1"
         self.pairing = False
+        self.lid = "0"  # v5: id чинного списку (0 — списку немає)
         self.nomedia_sent = {"sd": False, "usb": False}
         self.seq = 0
         self.stop_flag = False
@@ -341,7 +344,8 @@ class FakeModule(threading.Thread):
 
     def full_state(self):
         fs = [("STATE", [self.src, self.state, self.shuf, self.rep]), ("MEDIA", [str(self.sd), str(self.usb)]), ("BT", ["disconnected", ""]),
-              ("SCOPE", [self.scope]), ("AUTOSTART", [self.auto])]
+              ("SCOPE", [self.scope]), ("AUTOSTART", [self.auto]),
+              ("LISTID", [self.lid, "3" if self.lid != "0" else "0", "1" if self.lid != "0" else "0", "0"])]  # v5: LISTID у повному стані
         if self.src in ("sd", "usb") and self.state in ("play", "pause"):
             fs += [("TRACK", ["1", "3"]), ("FOLDER", ["Music", "3"]), ("META", ["Artist", "Title", "Album"]), ("TIME", ["5", "200"])]
         if self.order:
@@ -357,8 +361,8 @@ class FakeModule(threading.Thread):
             except (ValueError, IndexError):
                 self.emit("ERR", "bad_arg", "HELLO")
                 return
-            self.emit("READY", self.fw, "4")
-            if v == 4:
+            self.emit("READY", self.fw, "5")
+            if v == 5:
                 for n, ar in self.full_state():
                     self.emit(n, *ar)
         elif name == "GET":
@@ -409,6 +413,9 @@ class FakeModule(threading.Thread):
             if self.pairing:
                 self.pairing = False
                 self.emit("BT", "disconnected", "")
+            if self.lid != "0":
+                self.lid = "0"
+                self.emit("LISTID", "0", "0", "0", "0")
             self.src, self.state = "off", "idle"
             self.emit("STATE", "off", "idle", self.shuf, self.rep)
 
@@ -432,6 +439,7 @@ class FakeModule(threading.Thread):
                     self.pending.remove(item)
                     if self.src in ("sd", "usb") and self.state == "scan":
                         self.state = "play"
+                        self.lid = "1"
                         for n, ar in self.full_state()[5:]:
                             self.emit(n, *ar)
                         self.emit("STATE", self.src, "play", self.shuf, self.rep)
@@ -444,7 +452,7 @@ class FakeModule(threading.Thread):
                     self.emit("TIME", str(int(now - self.t0)), "200")
             if self.reboot_after and not rebooted and now - self.t0 > self.reboot_after:
                 rebooted = True
-                self.emit("READY", self.fw, "4")
+                self.emit("READY", self.fw, "5")
             time.sleep(0.005)
 
 
@@ -463,7 +471,7 @@ def selftest():
         dev.start()
         rx = M.Rx(ser)
         rx.start()
-        margs = SimpleNamespace(usb_expected=usb, usb_flash=False, expect_title=None, max_next=5, fw="1.0.0")
+        margs = SimpleNamespace(usb_expected=usb, usb_flash=False, expect_title=None, max_next=5, fw="1.1.0")
         return ser, dev, rx, M.Ctx(ser, rx, margs)
 
     def close(dev, rx):
@@ -475,7 +483,7 @@ def selftest():
     H.ask = lambda text: ""  # без інтерактиву
     sub = {"precond", "hello", "hello_wrong_ver", "get", "media_usb", "src_off_idem"}
     # 1) позитивний прогін з імітованою флешкою (повний стан із TRACK/FOLDER/META/TIME) і коротким спокоєм
-    args = SimpleNamespace(usb=False, fw="1.0.0", idle_secs=3.0, repeat=1, cycles=1)
+    args = SimpleNamespace(usb=False, fw="1.1.0", idle_secs=3.0, repeat=1, cycles=1)
     ser, dev, rx, ctx = prep(1)
     tbl = Table()
     ctx.args.usb_expected = 1
@@ -484,7 +492,7 @@ def selftest():
         ok = run_checks(ctx, args, tbl, m5c4_only=sub)
         chk("повний прогін (без --usb, sd=0): без FAIL", ok and not tbl.bad(), "FAIL=%s" % [(r[1], r[3]) for r in tbl.bad()])
         names = [(r[0], r[1]) for r in tbl.rows]
-        for want in (("ready", "READY,1.0.0,4"), ("get_full", "GET src=off"), ("scope_echo", "SCOPE/AUTOSTART"), ("bt_flow", "bt_pair_state"),
+        for want in (("ready", "READY,1.1.0,5"), ("get_full", "GET src=off"), ("scope_echo", "SCOPE/AUTOSTART"), ("bt_flow", "bt_pair_state"),
                      ("bt_flow", "bt_forget"), ("bt_flow", "bt_pair"), ("no_reboot", "3 с спокою"), ("final", "усі кадри / HB")):
             chk("є рядок %s/%s" % want, want in names)
         chk("get_full/GET src=sd = SKIP (картки немає)", any(r[0] == "get_full" and r[1] == "GET src=sd" and r[2] == SKIP for r in tbl.rows))
@@ -500,13 +508,13 @@ def selftest():
     try:
         M.send(ctx, "SRC,off")
         time.sleep(0.5)
-        st, det = check_ready(ctx, "1.0.0")
+        st, det = check_ready(ctx, "1.1.0")
         chk("стара fw=0.3.0 → READY-перевірка FAIL", st == FAIL, det)
         st, det = M.sc_hello(Ctx_with_base(ctx))
         chk("m5c4 sc_hello з fw=0.3.0 → FAIL", st == FAIL, det)
     finally:
         close(dev, rx)
-    ser, dev, rx, ctx = prep(1, usb_state_order=["STATE", "MEDIA", "SCOPE", "BT", "AUTOSTART", "TRACK", "FOLDER", "META", "TIME"])
+    ser, dev, rx, ctx = prep(1, usb_state_order=["STATE", "MEDIA", "SCOPE", "BT", "AUTOSTART", "LISTID", "TRACK", "FOLDER", "META", "TIME"])
     try:
         st, det = check_get_active(ctx, "usb", play_timeout=5.0)
         chk("порядок SCOPE перед BT → get_full FAIL", st == FAIL, det)
@@ -542,3 +550,4 @@ def Ctx_with_base(ctx):
 
 if __name__ == "__main__":
     sys.exit(main())
+
