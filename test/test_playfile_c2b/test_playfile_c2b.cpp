@@ -3,7 +3,7 @@
 //  - еквівалентність checkPlayFile ≡ ListCodec::decide(Op::PlayFile) на сітці комбінацій;
 //  - синтаксис через proto::parseListCmd (як у роутері): «+1», «0x», «,3,4», 0, 65536;
 //  - Cmd::setArgs (id = 0 лишається «заданим»), ListCodec::playKind, приклади кадрів розд. 8;
-//  - HELLO: HELLO,4 → ReadyOnly (лише READY,5), HELLO,5 → Full; READY,1.1.0,5.
+//  - HELLO: HELLO,4 → ReadyOnly (лише READY,5), HELLO,5 → Full; READY,1.1.1,5.
 // Що тут НЕ покривається (потрібне залізо): SdSource::playFile (nav_.jump + playTrack, SCOPE/SHUF/REP, резюме NVS),
 // SourceManager::handlePlayFile, UsbSource::playFile, Link::send, порядок TRACK/FOLDER/META/TIME/STATE на дроті.
 #include <initializer_list>
@@ -190,7 +190,7 @@ static void test_request_frames() {
 
 static void test_version_5() {
   TEST_ASSERT_EQUAL_INT(5, kProtoVer);
-  TEST_ASSERT_EQUAL_STRING("1.1.0", FW_VERSION);
+  TEST_ASSERT_EQUAL_STRING("1.1.1", FW_VERSION);
   char buf[kMaxFrame + 1];
   Arg a[] = {Arg::T(FW_VERSION), Arg::N(kProtoVer)};  // як Events::ready()
   TEST_ASSERT_GREATER_THAN(0, (int)encodeFrame(buf, sizeof buf, "READY", a, 2));
@@ -198,7 +198,7 @@ static void test_version_5() {
   char body[kMaxFrame + 1];
   memcpy(body, buf + 1, n - 5);
   body[n - 5] = 0;
-  TEST_ASSERT_EQUAL_STRING("READY,1.1.0,5", body);
+  TEST_ASSERT_EQUAL_STRING("READY,1.1.1,5", body);
 }
 
 static void test_hello_policy_v5() {

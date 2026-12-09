@@ -11,9 +11,9 @@ S3 має бути ВІДКЛЮЧЕНИЙ від GPIO32/33 (див. hwcheck_M5c4
 Код виходу 0 — немає FAIL; 1 — є FAIL; 2 — не вдалось відкрити порт / не зайшла передумова.
 Сценарії eq_lvl / eq_lvl_bad (M6b, M6c) працюють лише з LVL і лишають LVL 0 дБ; кадри EQ (видалено у v3) дають ERR,unknown_cmd,EQ.
 Застосовані значення LVL видно лише в UART0 (DBG,lvl).
-M11c2b (v5): READY,1.1.0,5; HELLO,1/2/3/4 — чужі версії (лише READY), HELLO,5 — READY + повний стан із LISTID (при src=off LISTID,0,0,0,0).
+M11f (v5): READY,1.1.1,5; HELLO,1/2/3/4 — чужі версії (лише READY), HELLO,5 — READY + повний стан із LISTID (при src=off LISTID,0,0,0,0).
 Сценарій not_implemented тепер перевіряє v5: LIST/FLIST/PLAYFILE більше не not_implemented (src=off → bad_state, синтаксис → bad_arg); невідома команда → unknown_cmd.
-M9: READY має нести fw=1.1.0 (FW_VERSION нижче, прапор --fw), інакше sc_hello і sc_hello_wrong_ver дають FAIL.
+M9: READY має нести fw=1.1.1 (FW_VERSION нижче, прапор --fw), інакше sc_hello і sc_hello_wrong_ver дають FAIL.
 M7a (v4): HELLO,1/2/3 — чужі версії (лише READY,<fw>,<proto>). Сценарії bt_pair_state, bt_forget, bt_pair перевіряють BTPAIR/BTFORGET
 і події BT,pairing, / BT,disconnected, БЕЗ телефона (телефон поблизу, що вже підключений або парується, їх зіпсує: вимкніть BT на телефоні).
 Вони стирають збережений телефон модуля (BTFORGET) і лишають модуль у SRC,off.
@@ -36,7 +36,7 @@ except ImportError:  # пояснення замість traceback
     serial = None
 
 MAX_FRAME = 255
-FW_VERSION = "1.1.0"  # M11c2b: 1.0.0 → 1.1.0; M9: очікувана версія прошивки в READY,<fw>,<proto> (перевизначається --fw)
+FW_VERSION = "1.1.1"  # M11f: 1.1.0 → 1.1.1; M11c2b: 1.0.0 → 1.1.0; M9: очікувана версія прошивки в READY,<fw>,<proto> (перевизначається --fw)
 PROTO_VER = 5  # M11c2b: v4 → v5 (LIST, FLIST, PLAYFILE, LISTID у повному стані); M7b: SCOPE, AUTOSTART (ще v4); M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
 
 

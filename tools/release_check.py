@@ -5,7 +5,7 @@
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля: адаптер TX -> GPIO32, адаптер RX <- GPIO33, GND; S3 ВІДʼЄДНАНИЙ;
 телефон поблизу має мати вимкнений Bluetooth (потік BTPAIR/BTFORGET перевіряється без телефона). 921600 8N1.
 
-  python tools/release_check.py COMx [--usb] [--fw 1.1.0] [--idle-secs 60] [--repeat 3] [--cycles 10]
+  python tools/release_check.py COMx [--usb] [--fw 1.1.1] [--idle-secs 60] [--repeat 3] [--cycles 10]
   python tools/release_check.py --selftest        (самотест на імітованому модулі, без портів)
 
 Етапи (кожна перевірка — рядок єдиної таблиці PASS/FAIL/SKIP/INFO у кінці):
@@ -13,7 +13,7 @@
                  без --usb: --usb-expected 0, з --usb: --usb-expected 1 --usb-flash (флешка з mp3 має стояти в гнізді);
                  src_sd_nomedia[_repeat] і scope_nav дають SKIP, якщо немає вийнятої картки / картки з ≥2 папками (як і раніше)
   2 m4c2_hotplug (лише з --usb, інтерактивно: скрипт просить вставити/вийняти флешку) insert/remove, src_latency, cmd_latency
-  3 ready        HELLO,5 → перший кадр РІВНО READY,<fw>,5 (fw = 1.1.0), далі повний стан (з LISTID)
+  3 ready        HELLO,5 → перший кадр РІВНО READY,<fw>,5 (fw = 1.1.1), далі повний стан (з LISTID)
   4 get_full     GET при src=off: рівно STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID (0,0,0,0); з активним джерелом (usb з --usb, інакше sd, якщо картка є;
                  інакше SKIP): далі TRACK, FOLDER, META, TIME у цьому порядку (LISTID — перед TRACK)
   5 scope_echo   відлуння SCOPE/AUTOSTART лише при зміні, bad_arg, повний стан на GET/HELLO (сценарій scope_autostart із m5c4_frames;
@@ -324,7 +324,7 @@ class FakeSerial:
 class FakeModule(threading.Thread):
     """Імітує поведінку модуля за контрактом (лише те, що потрібне вибраним сценаріям). fw/reboot_at — для негативних тестів."""
 
-    def __init__(self, ser, fw="1.1.0", sd=0, usb=0, usb_state_order=None, reboot_after=None, drop_hb_after=None):
+    def __init__(self, ser, fw="1.1.1", sd=0, usb=0, usb_state_order=None, reboot_after=None, drop_hb_after=None):
         super().__init__(daemon=True)
         self.ser, self.fw, self.sd, self.usb = ser, fw, sd, usb
         self.order = usb_state_order  # None — правильний порядок GET; список — підміна порядку (негативний тест)
@@ -471,7 +471,7 @@ def selftest():
         dev.start()
         rx = M.Rx(ser)
         rx.start()
-        margs = SimpleNamespace(usb_expected=usb, usb_flash=False, expect_title=None, max_next=5, fw="1.1.0")
+        margs = SimpleNamespace(usb_expected=usb, usb_flash=False, expect_title=None, max_next=5, fw="1.1.1")
         return ser, dev, rx, M.Ctx(ser, rx, margs)
 
     def close(dev, rx):
@@ -483,7 +483,7 @@ def selftest():
     H.ask = lambda text: ""  # без інтерактиву
     sub = {"precond", "hello", "hello_wrong_ver", "get", "media_usb", "src_off_idem"}
     # 1) позитивний прогін з імітованою флешкою (повний стан із TRACK/FOLDER/META/TIME) і коротким спокоєм
-    args = SimpleNamespace(usb=False, fw="1.1.0", idle_secs=3.0, repeat=1, cycles=1)
+    args = SimpleNamespace(usb=False, fw="1.1.1", idle_secs=3.0, repeat=1, cycles=1)
     ser, dev, rx, ctx = prep(1)
     tbl = Table()
     ctx.args.usb_expected = 1
@@ -492,7 +492,7 @@ def selftest():
         ok = run_checks(ctx, args, tbl, m5c4_only=sub)
         chk("повний прогін (без --usb, sd=0): без FAIL", ok and not tbl.bad(), "FAIL=%s" % [(r[1], r[3]) for r in tbl.bad()])
         names = [(r[0], r[1]) for r in tbl.rows]
-        for want in (("ready", "READY,1.1.0,5"), ("get_full", "GET src=off"), ("scope_echo", "SCOPE/AUTOSTART"), ("bt_flow", "bt_pair_state"),
+        for want in (("ready", "READY,1.1.1,5"), ("get_full", "GET src=off"), ("scope_echo", "SCOPE/AUTOSTART"), ("bt_flow", "bt_pair_state"),
                      ("bt_flow", "bt_forget"), ("bt_flow", "bt_pair"), ("no_reboot", "3 с спокою"), ("final", "усі кадри / HB")):
             chk("є рядок %s/%s" % want, want in names)
         chk("get_full/GET src=sd = SKIP (картки немає)", any(r[0] == "get_full" and r[1] == "GET src=sd" and r[2] == SKIP for r in tbl.rows))
@@ -508,7 +508,7 @@ def selftest():
     try:
         M.send(ctx, "SRC,off")
         time.sleep(0.5)
-        st, det = check_ready(ctx, "1.1.0")
+        st, det = check_ready(ctx, "1.1.1")
         chk("стара fw=0.3.0 → READY-перевірка FAIL", st == FAIL, det)
         st, det = M.sc_hello(Ctx_with_base(ctx))
         chk("m5c4 sc_hello з fw=0.3.0 → FAIL", st == FAIL, det)

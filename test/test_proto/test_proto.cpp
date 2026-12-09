@@ -539,8 +539,8 @@ static void test_proto_ver_is_5() {  // M11c2b: було test_proto_ver_is_4
   TEST_ASSERT_EQUAL_STRING("READY", m.name);
   TEST_ASSERT_EQUAL_UINT8(2, m.argc);
   TEST_ASSERT_EQUAL_STRING("5", m.args[1]);
-  TEST_ASSERT_EQUAL_STRING("1.1.0", FW_VERSION);  // M11c2b: 1.0.0 → 1.1.0 (M9: 1.0.0 — фінальна версія v4)
-  TEST_ASSERT_EQUAL_STRING("1.1.0", m.args[0]);   // READY,1.1.0,5
+  TEST_ASSERT_EQUAL_STRING("1.1.1", FW_VERSION);  // M11f: 1.1.0 → 1.1.1 (M11c2b: 1.0.0 → 1.1.0; M9: 1.0.0 — фінальна версія v4)
+  TEST_ASSERT_EQUAL_STRING("1.1.1", m.args[0]);   // READY,1.1.1,5
 }
 
 static void test_parse_ints() {

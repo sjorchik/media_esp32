@@ -7,7 +7,7 @@
 або флешка з mp3 (--src usb). Телефон підключений і грає (це нормальний режим), більше нічого.
 
 Запуск:
-  python tools/m11_list_check.py COMx --src sd|usb [--samples 12] [--seed 1] [--no-play] [--fw 1.1.0] [--baud 921600] [--list-timeout 60]
+  python tools/m11_list_check.py COMx --src sd|usb [--samples 12] [--seed 1] [--no-play] [--fw 1.1.1] [--baud 921600] [--list-timeout 60]
   python tools/m11_list_check.py --selftest          (імітований модуль у самому скрипті, без порту й заліза)
 
 Що робить: SRC,off -> SRC,<src> -> чекає LISTID != 0 (поки йде HB; фіксованого короткого таймера немає, мʼякий ліміт --list-timeout, 60 с)

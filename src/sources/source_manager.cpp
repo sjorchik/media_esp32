@@ -12,6 +12,7 @@
 #include "proto/link.h"          // M11c2a: кадр сторінки LIST/FLIST → lo-черга TX
 #include "proto/list_page.h"
 #include "sources/autostart_core.h"
+#include "sources/usb_hotplug_policy.h"  // M11f: автовідкриття USB при вставленні (чиста політика)
 #include "storage/boot_guard_store.h"
 #include "storage/settings_store.h"
 #include "util/app_where.h"
@@ -179,9 +180,21 @@ void SourceManager::presenceTick(uint32_t nowMs) {
   UsbPresence::tick(nowMs, bt, fr);
   bool f = false;
   if (UsbPresence::takeChange(f)) {  // MEDIA лише при зміні (як для SD)
+    const bool before = DeviceState::usb();  // M11f: до оновлення (потрібне політиці автовідкриття)
     DeviceState::setUsb(f);
     Events::media(DeviceState::sd(), f);
     LOGI(TAG, "MEDIA usb → %d (присутність флешки: %s)", f ? 1 : 0, usbPresName(UsbPresence::state()));
+    // M11f: src=usb, idle, списку немає, presence 0→1 → той самий шлях, що й повторне SRC,usb (select(), гілка id == cur_).
+    // Рішення — чиста політика; тут лише виклик. Одна спроба на подію: presence після невдачі не змінюється → нового фронту немає.
+    const PlayState st = state();
+    const UsbHotplug::Env e{cur_, st, hub_.id() != 0, before, f, st == PlayState::Scan || wantsFastLoop()};
+    const UsbHotplug::Verdict v = UsbHotplug::decide(e);
+    if (cur_ == SrcId::USB && f && !before) LOGI(TAG, "автовідкриття USB: %s", UsbHotplug::verdictName(v));
+    if (v == UsbHotplug::Verdict::Open) {
+      ISource* u = src_[(int)SrcId::USB];
+      if (u && u->retryMedia() == Res::Ok) publish(false);  // STATE,usb,scan; далі LISTID/TRACK/… — як після SRC,usb
+      else emitErr(Res::NoMedia, nullptr);                  // як у select(): без циклу повторів; STATE,usb,idle уже чинний
+    }
   }
 }
 #endif

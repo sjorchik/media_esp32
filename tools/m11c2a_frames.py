@@ -24,8 +24,8 @@ def check(fr: str) -> bool:
 
 ROWS = [
     # (тест, BODY, очікування)
-    ("HELLO (proto_ver 5)", "HELLO,5", "READY,1.1.0,5 + повний стан: STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID, [TRACK, FOLDER, META, TIME]"),
-    ("HELLO,4 (чужа версія)", "HELLO,4", "лише READY,1.1.0,5 (без стану й ERR)"),
+    ("HELLO (proto_ver 5)", "HELLO,5", "READY,1.1.1,5 + повний стан: STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID, [TRACK, FOLDER, META, TIME]"),
+    ("HELLO,4 (чужа версія)", "HELLO,4", "лише READY,1.1.1,5 (без стану й ERR)"),
     ("GET", "GET", "те саме без READY"),
     ("src=sd", "SRC,sd", "STATE,sd,scan; після скану LISTID,<id>,… ПЕРЕД TRACK"),
     ("src=usb", "SRC,usb", "STATE,usb,scan; після скану (чекати LISTID≠0 або STATE,usb,play|idle, доки йде HB; контракт, розд. 6) LISTID,<id>,… ПЕРЕД TRACK"),
