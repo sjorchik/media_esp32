@@ -12,6 +12,7 @@
 #include "media/playlist.h"
 #include "media/playlist_lists.h"
 #include "media/scanner.h"
+#include "proto/list_codec.h"
 #include "sources/folder_tree.h"
 
 void setUp() {}
@@ -371,8 +372,8 @@ void test_sum_counts_and_contiguity_many_tracks() {
   TEST_ASSERT_TRUE(g_pl.tracks() > 50);
 }
 
-// ---- 10. Зовнішня поведінка не змінилась: FLIST бачить лише папки з власними треками, у тому ж порядку ----
-void test_flist_adapter_unchanged() {
+// ---- 10. M12b (v6): FLIST бачить корінь і проміжні папки (count = 0) + папки з треками, у тому ж порядку pre-order ----
+void test_flist_adapter_v6() {
   Walk w;
   w.begin();
   w.down("A"); w.down("B");
@@ -385,17 +386,19 @@ void test_flist_adapter_unchanged() {
   w.end();
   TEST_ASSERT_EQUAL_UINT16(4, g_pl.folders());  // «/», A, B, C — внутрішня таблиця
   PlaylistLists::Folders fo(g_pl);
-  TEST_ASSERT_EQUAL_UINT16(2, fo.count());       // назовні лише B і C
-  uint16_t first, cnt;
-  char nm[16];
-  TEST_ASSERT_TRUE(fo.folder(1, first, cnt, nm, sizeof nm));
-  TEST_ASSERT_EQUAL_UINT16(1, first);
-  TEST_ASSERT_EQUAL_UINT16(1, cnt);
-  TEST_ASSERT_EQUAL_STRING("B", nm);
-  TEST_ASSERT_TRUE(fo.folder(2, first, cnt, nm, sizeof nm));
-  TEST_ASSERT_EQUAL_UINT16(2, first);
-  TEST_ASSERT_EQUAL_UINT16(2, cnt);
-  TEST_ASSERT_EQUAL_STRING("C", nm);
+  TEST_ASSERT_EQUAL_UINT16(4, fo.count());       // назовні: корінь і A (проміжні, count 0), B і C
+  static const struct { const char* nm; uint8_t depth; uint16_t first, cnt; } kExp[4] = {
+      {"/", 0, 1, 0}, {"A", 1, 1, 0}, {"B", 2, 1, 1}, {"C", 2, 2, 2}};
+  for (uint16_t k = 1; k <= 4; k++) {
+    uint8_t dp = 99;
+    uint16_t first, cnt;
+    char nm[16];
+    TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, nm, sizeof nm));
+    TEST_ASSERT_EQUAL_STRING(kExp[k - 1].nm, nm);
+    TEST_ASSERT_EQUAL_UINT8(kExp[k - 1].depth, dp);
+    TEST_ASSERT_EQUAL_UINT16(kExp[k - 1].first, first);
+    TEST_ASSERT_EQUAL_UINT16(kExp[k - 1].cnt, cnt);
+  }
 }
 
 // ---- Інтеграція: справжній Scanner на фейковому носії ----
@@ -418,7 +421,7 @@ class FakeMedia : public IMedia {
   bool mounted() const override { return true; }
   bool present() const override { return true; }
   int openDir(const char* path) override {
-    char dir[96];
+    char dir[320];
     if (!strcmp(path, "/")) dir[0] = 0;
     else strncpy(dir, path, sizeof dir - 1), dir[sizeof dir - 1] = 0;
     if (dir[0] && !dirExists(dir)) return -1;
@@ -468,7 +471,7 @@ class FakeMedia : public IMedia {
   bool dirExists(const char* path) const {
     for (int i = 0; i < nEnts; i++) {
       if (!ents[i].isDir) continue;
-      char full[96];
+      char full[640];
       snprintf(full, sizeof full, "%s/%s", ents[i].dir, ents[i].name);
       if (!strcmp(full, path)) return true;
     }
@@ -477,7 +480,7 @@ class FakeMedia : public IMedia {
   bool used_[8] = {};
   int idx_[8] = {};
   int gidx_[8] = {};
-  char dir_[8][96] = {};
+  char dir_[8][320] = {};
   alignas(8) char dummy_[64] = {};
 };
 
@@ -486,6 +489,179 @@ Scanner::St runScan(Scanner& sc, FakeMedia& m) {
   int guard = 0;
   while (sc.state() == Scanner::St::Running && guard++ < 100000) sc.step(50);
   return sc.state();
+}
+
+// ---- M12b: глибини 0…7 у FLIST, проміжні папки, однакові імена в різних гілках, довгі шляхи ----
+// Перевірка видачі FLIST: pre-order, depth з Playlist, батько = найближчий попередній із depth−1, from проміжної = from наступного запису.
+void checkFlistRecords(const Playlist& pl) {
+  PlaylistLists::Folders fo(pl);
+  const uint16_t F = fo.count();
+  TEST_ASSERT_TRUE(ListCodec::foldersConsistent(fo, F, pl.tracks()));
+  uint16_t prevFirst = 0;
+  for (uint16_t k = 1; k <= F; k++) {
+    uint8_t dp;
+    uint16_t first, cnt;
+    char nm[64];
+    TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, nm, sizeof nm));
+    TEST_ASSERT_TRUE(first >= prevFirst);  // from не спадає
+    prevFirst = first;
+    if (k == 1) { TEST_ASSERT_EQUAL_UINT8(0, dp); TEST_ASSERT_EQUAL_STRING("/", nm); }
+  }
+}
+
+void test_flist_v6_depth_0_to_7_with_files_at_every_level() {
+  Walk w;
+  w.begin();
+  TEST_ASSERT_TRUE(w.file("r"));
+  char nm[8];
+  for (int d = 1; d <= 7; d++) {
+    snprintf(nm, sizeof nm, "L%d", d);
+    w.down(nm);
+    TEST_ASSERT_TRUE(w.file("t"));
+  }
+  for (int d = 7; d >= 1; d--) w.up();
+  w.end();
+  TEST_ASSERT_EQUAL_UINT16(8, g_pl.folders());
+  PlaylistLists::Folders fo(g_pl);
+  TEST_ASSERT_EQUAL_UINT16(8, fo.count());
+  for (uint16_t k = 1; k <= 8; k++) {
+    uint8_t dp = 99;
+    uint16_t first, cnt;
+    char n2[16];
+    TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, n2, sizeof n2));
+    TEST_ASSERT_EQUAL_UINT8(k - 1, dp);  // depth 0…7
+    TEST_ASSERT_EQUAL_UINT16(k, first);
+    TEST_ASSERT_EQUAL_UINT16(1, cnt);
+  }
+  checkFlistRecords(g_pl);
+}
+
+void test_flist_v6_depth_7_only_deepest_has_file_all_intermediate() {
+  Walk w;
+  w.begin();
+  char nm[8];
+  for (int d = 1; d <= 7; d++) {
+    snprintf(nm, sizeof nm, "L%d", d);
+    w.down(nm);
+  }
+  TEST_ASSERT_TRUE(w.file("deep"));
+  for (int d = 7; d >= 1; d--) w.up();
+  w.end();
+  PlaylistLists::Folders fo(g_pl);
+  TEST_ASSERT_EQUAL_UINT16(8, fo.count());  // корінь + 6 проміжних + лист
+  for (uint16_t k = 1; k <= 8; k++) {
+    uint8_t dp = 99;
+    uint16_t first, cnt;
+    char n2[16];
+    TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, n2, sizeof n2));
+    TEST_ASSERT_EQUAL_UINT8(k - 1, dp);
+    TEST_ASSERT_EQUAL_UINT16(1, first);               // усі from = 1 (єдиний трек)
+    TEST_ASSERT_EQUAL_UINT16(k == 8 ? 1 : 0, cnt);    // count = 0 у всіх, крім листа
+  }
+  checkFlistRecords(g_pl);
+  char path[64];
+  TEST_ASSERT_TRUE(g_pl.trackPath(0, path, sizeof path));
+  TEST_ASSERT_EQUAL_STRING("/L1/L2/L3/L4/L5/L6/L7/deep.mp3", path);
+}
+
+// Носій власника: Музика/Класика/Бах, Музика/Рок, дві «Нова папка» в різних гілках; корінь без файлів.
+void test_flist_v6_owner_layout_same_names_in_different_branches() {
+  Walk w;
+  w.begin();
+  w.down("Музика");
+  w.down("Класика"); w.down("Бах");
+  TEST_ASSERT_TRUE(w.file("p1")); TEST_ASSERT_TRUE(w.file("p2"));
+  w.up(); w.up();
+  w.down("Рок");
+  TEST_ASSERT_TRUE(w.file("r1"));
+  w.up();
+  w.down("Нова папка");
+  TEST_ASSERT_TRUE(w.file("n1"));
+  w.up(); w.up();
+  w.down("Інше");
+  w.down("Нова папка");
+  TEST_ASSERT_TRUE(w.file("n1"));  // те саме імʼя файлу в іншій гілці
+  w.up(); w.up();
+  w.end();
+  PlaylistLists::Folders fo(g_pl);
+  static const struct { const char* nm; uint8_t d; uint16_t first, cnt; } kExp[] = {
+      {"/", 0, 1, 0}, {"Музика", 1, 1, 0}, {"Класика", 2, 1, 0}, {"Бах", 3, 1, 2},
+      {"Рок", 2, 3, 1}, {"Нова папка", 2, 4, 1}, {"Інше", 1, 5, 0}, {"Нова папка", 2, 5, 1}};
+  TEST_ASSERT_EQUAL_UINT16(8, fo.count());
+  for (uint16_t k = 1; k <= 8; k++) {
+    uint8_t dp;
+    uint16_t first, cnt;
+    char n2[64];
+    TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, n2, sizeof n2));
+    TEST_ASSERT_EQUAL_STRING(kExp[k - 1].nm, n2);
+    TEST_ASSERT_EQUAL_UINT8(kExp[k - 1].d, dp);
+    TEST_ASSERT_EQUAL_UINT16(kExp[k - 1].first, first);
+    TEST_ASSERT_EQUAL_UINT16(kExp[k - 1].cnt, cnt);
+  }
+  checkFlistRecords(g_pl);
+  // однакові імена файлів у двох «Нова папка» → різні треки, шлях → індекс однозначний (PLAYFILE/резюме)
+  TEST_ASSERT_EQUAL_UINT16(3, g_pl.indexOfPath("/Музика/Нова папка/n1.mp3"));
+  TEST_ASSERT_EQUAL_UINT16(4, g_pl.indexOfPath("/Інше/Нова папка/n1.mp3"));
+}
+
+// Довгий шлях: каталог, шлях якого ≥ kScanPathMax (256), пропускається (longName), без краху; решта дерева на місці.
+void test_scanner_long_path_dir_skipped_not_crash() {
+  static char n100[101];
+  memset(n100, 'q', 100);
+  n100[100] = 0;
+  static char p1[200], p2[300], p3[400];
+  snprintf(p1, sizeof p1, "/%s", n100);                    // рівень 1: шлях 101
+  snprintf(p2, sizeof p2, "/%s/%s", n100, n100);           // рівень 2: шлях 202
+  snprintf(p3, sizeof p3, "/%s/%s/%s", n100, n100, n100);  // рівень 3: шлях 303 ≥ 256
+  static FEnt ents[8];
+  ents[0] = FEnt{"", n100, true, false};
+  ents[1] = FEnt{p1, n100, true, false};
+  ents[2] = FEnt{p2, n100, true, false};        // шлях 303 ≥ kScanPathMax: не відкривається (longName)
+  ents[3] = FEnt{p3, "lost.mp3", false, false};
+  ents[4] = FEnt{p2, "ok2.mp3", false, false};  // рівень 2 (шлях 202) — лишається
+  ents[5] = FEnt{"", "r.mp3", false, false};
+  FakeMedia m;
+  m.ents = ents;
+  m.nEnts = 6;
+  Scanner sc;
+  TEST_ASSERT_TRUE(runScan(sc, m) == Scanner::St::Done);
+  TEST_ASSERT_EQUAL_INT(0, m.openCount());
+  TEST_ASSERT_TRUE(sc.stats().longName >= 1);
+  TEST_ASSERT_EQUAL_UINT16(2, g_pl.tracks());  // r.mp3 і ok2.mp3; lost.mp3 у пропущеному каталозі не прочитано
+  checkTree(g_pl);
+  checkFlistRecords(g_pl);
+}
+
+// Власник: каталог глибше kScanMaxDepth ігнорується (deepDirs), його треки в список не потрапляють, решта цілісна
+void test_scanner_owner_layout_depth5_and_deeper_ignored() {
+  static const FEnt kEnts[] = {
+      {"", "Музика", true, false},
+      {"/Музика", "Класика", true, false},
+      {"/Музика/Класика", "Бах", true, false},
+      {"/Музика/Класика/Бах", "Глибше", true, false},   // рівень 4: сканується (kScanMaxDepth = 5)
+      {"/Музика/Класика/Бах/Глибше", "Ще", true, false},  // рівень 5: сканується
+      {"/Музика/Класика/Бах/Глибше/Ще", "y.mp3", false, false},
+      {"/Музика/Класика/Бах/Глибше/Ще", "Забагато", true, false},  // рівень 6 > kScanMaxDepth: ігнорується
+      {"/Музика/Класика/Бах/Глибше/Ще/Забагато", "z.mp3", false, false},
+      {"/Музика/Класика/Бах", "b1.mp3", false, false},
+      {"/Музика", "Рок", true, false},
+      {"/Музика/Рок", "r1.mp3", false, false},
+      {"/Музика", "Нова папка", true, false},
+      {"/Музика/Нова папка", "n.mp3", false, false},
+      {"", "Інше", true, false},
+      {"/Інше", "Нова папка", true, false},
+      {"/Інше/Нова папка", "n.mp3", false, false},
+  };
+  FakeMedia m;
+  m.ents = kEnts;
+  m.nEnts = (int)(sizeof kEnts / sizeof kEnts[0]);
+  Scanner sc;
+  TEST_ASSERT_TRUE(runScan(sc, m) == Scanner::St::Done);
+  TEST_ASSERT_EQUAL_UINT16(5, g_pl.tracks());  // b1, y, r1, n, n; z.mp3 (рівень 6) не потрапив
+  TEST_ASSERT_TRUE(sc.stats().deepDirs >= 1);
+  PlaylistLists::Folders fo(g_pl);
+  TEST_ASSERT_EQUAL_UINT16(10, fo.count());  // /, Музика, Класика, Бах, Глибше, Ще, Рок, Нова папка, Інше, Нова папка
+  checkFlistRecords(g_pl);
 }
 
 void test_scanner_builds_tree_with_depth() {
@@ -502,8 +678,11 @@ void test_scanner_builds_tree_with_depth() {
       {"", "C", true, false},
       {"/C", "D", true, false},
       {"/C/D", "E", true, false},
-      {"/C/D/E", "F", true, false},      // глибина 4 > kScanMaxDepth (3): ігнорується
-      {"/C/D/E/F", "deep.mp3", false, false},
+      {"/C/D/E", "F", true, false},
+      {"/C/D/E/F", "G", true, false},    // рівень 5 = kScanMaxDepth: сканується
+      {"/C/D/E/F/G", "g1.mp3", false, false},
+      {"/C/D/E/F/G", "H", true, false},  // рівень 6 > kScanMaxDepth (5): ігнорується
+      {"/C/D/E/F/G/H", "deep.mp3", false, false},
       {"/C", "c1.mp3", false, false},
   };
   FakeMedia m;
@@ -512,19 +691,23 @@ void test_scanner_builds_tree_with_depth() {
   Scanner sc;
   TEST_ASSERT_TRUE(runScan(sc, m) == Scanner::St::Done);
   TEST_ASSERT_EQUAL_INT(0, m.openCount());  // усі каталоги закрито
-  TEST_ASSERT_EQUAL_UINT16(4, g_pl.tracks());  // r1, b1, b2, c1
-  TEST_ASSERT_EQUAL_UINT16(4, g_pl.folders()); // «/», A, B, C: Empty, D, E, F без треків пропущено
+  TEST_ASSERT_EQUAL_UINT16(5, g_pl.tracks());  // r1, b1, b2, c1, g1
+  TEST_ASSERT_EQUAL_UINT16(8, g_pl.folders()); // «/», A, B, C, D, E, F, G: Empty без треків пропущено; H (рівень 6) не скануємо
   expectRec(g_pl, 0, "/", 0, 0, 1);
   expectRec(g_pl, 1, "A", 1, 1, 0);
   expectRec(g_pl, 2, "B", 2, 1, 2);
   expectRec(g_pl, 3, "C", 1, 3, 1);
+  expectRec(g_pl, 4, "D", 2, 4, 0);
+  expectRec(g_pl, 5, "E", 3, 4, 0);
+  expectRec(g_pl, 6, "F", 4, 4, 0);
+  expectRec(g_pl, 7, "G", 5, 4, 1);
   checkTree(g_pl);
-  TEST_ASSERT_EQUAL_UINT16(3, sc.stats().foldersWithTracks);
-  TEST_ASSERT_EQUAL_UINT16(4, sc.stats().foldersTotal);
+  TEST_ASSERT_EQUAL_UINT16(4, sc.stats().foldersWithTracks);
+  TEST_ASSERT_EQUAL_UINT16(8, sc.stats().foldersTotal);
   TEST_ASSERT_TRUE(sc.stats().deepDirs >= 1);
   // повторний скан того ж носія дає ту саму таблицю (стан Scanner/FolderTree скинуто)
   TEST_ASSERT_TRUE(runScan(sc, m) == Scanner::St::Done);
-  TEST_ASSERT_EQUAL_UINT16(4, g_pl.folders());
+  TEST_ASSERT_EQUAL_UINT16(8, g_pl.folders());
   checkTree(g_pl);
 }
 
@@ -590,10 +773,16 @@ int main(int, char**) {
   RUN_TEST(test_preorder_complex_tree);
   RUN_TEST(test_many_folders_pack_parent_index_and_depth);
   RUN_TEST(test_sum_counts_and_contiguity_many_tracks);
-  RUN_TEST(test_flist_adapter_unchanged);
+  RUN_TEST(test_flist_adapter_v6);
+  RUN_TEST(test_flist_v6_depth_0_to_7_with_files_at_every_level);
+  RUN_TEST(test_flist_v6_depth_7_only_deepest_has_file_all_intermediate);
+  RUN_TEST(test_flist_v6_owner_layout_same_names_in_different_branches);
+  RUN_TEST(test_scanner_long_path_dir_skipped_not_crash);
+  RUN_TEST(test_scanner_owner_layout_depth5_and_deeper_ignored);
   RUN_TEST(test_scanner_builds_tree_with_depth);
   RUN_TEST(test_scanner_overflow_prefix_consistent);
   RUN_TEST(test_scanner_overflow_in_subdir_trims_empty_folder);
   RUN_TEST(test_late_file_after_subdir_is_rejected);
   return UNITY_END();
 }
+

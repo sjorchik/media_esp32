@@ -249,7 +249,7 @@ void SourceManager::emitListId() { Events::listId(hub_.id(), hub_.tracks(), hub_
 void SourceManager::onListReady(const Playlist& pl, bool truncated) {
   const uint16_t f = PlaylistLists::Folders(pl).count();
   const uint16_t id = hub_.onReady(pl, truncated, f);
-  LOGI(TAG, "список: id=%u треків=%u папок(з треками)=%u обрізано=%d", (unsigned)id, (unsigned)pl.tracks(), (unsigned)f, truncated ? 1 : 0);
+  LOGI(TAG, "список: id=%u треків=%u папок(FLIST)=%u обрізано=%d", (unsigned)id, (unsigned)pl.tracks(), (unsigned)f, truncated ? 1 : 0);
 #if DBG_CMDS
   if (!ListCodec::foldersConsistent(PlaylistLists::Folders(pl), f, pl.tracks()))  // суцільність діапазонів, Σ = треків (тимчасово ≈180 Б стека)
     LOGW(TAG, "список: діапазони папок НЕ суцільні (Σ кількостей ≠ треків)");
@@ -430,6 +430,7 @@ void SourceManager::loop(uint32_t nowMs) {
   publish(false);  // STATE після TRACK/FOLDER/META/TIME, які породив loop()
   autostartTick();  // M7b: завершення спроби автостарту
 }
+
 
 
 

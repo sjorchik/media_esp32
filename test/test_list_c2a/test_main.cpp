@@ -153,49 +153,96 @@ void test_cyrillic_name_cut_on_char_boundary() {
   TEST_ASSERT_TRUE(validUtf8(a[4]));
 }
 
-void test_folder_adapter_skips_ancestors_without_tracks() {
+// M12b (v6): корінь і проміжні папки (count = 0) видаються, порожні гілки — ні.
+void test_folder_adapter_v6_root_intermediate_and_skips_empty_branches() {
   Fx x;
   // порядок Scanner: файли кореня; потім підкаталоги в порядку каталогу, у глибину
   x.folder(-1, "/");                 // 0
   x.tracks(3, "r");                  // 1..3
-  x.folder(0, "A");                  // 1: предок без власних треків
+  x.folder(0, "A");                  // 1: проміжна (count 0, нижче є треки)
   x.folder(1, "B");                  // 2
   x.tracks(2, "b");                  // 4..5
   x.folder(0, "C");                  // 3
   x.tracks(1, "c");                  // 6
-  x.folder(0, "X");                  // 4: має власні треки І підпапку
+  x.folder(0, "Dead");               // 4: порожня гілка (лише в тесті: Scanner такого не створює)
+  x.folder(4, "Dead2");              // 5: порожній нащадок порожньої гілки
+  x.folder(0, "X");                  // 6: має власні треки І підпапку
   x.tracks(2, "x");                  // 7..8
-  x.folder(4, "Y");                  // 5
+  x.folder(6, "Y");                  // 7
   x.tracks(2, "y");                  // 9..10
-  TEST_ASSERT_EQUAL_INT(6, x.pl.folders());
+  TEST_ASSERT_EQUAL_INT(8, x.pl.folders());
   TEST_ASSERT_EQUAL_INT(10, x.pl.tracks());
   PlaylistLists::Folders fo(x.pl);
-  TEST_ASSERT_EQUAL_INT(5, fo.count());                    // «папок» у LISTID: A пропущено
-  static const struct { const char* nm; int first, cnt; } kExp[5] = {{"/", 1, 3}, {"B", 4, 2}, {"C", 6, 1}, {"X", 7, 2}, {"Y", 9, 2}};
+  TEST_ASSERT_EQUAL_INT(6, fo.count());                    // «папок» у LISTID: корінь + A (проміжна) + B + C + X + Y; Dead/Dead2 — ні
+  static const struct { const char* nm; int depth, first, cnt; } kExp[6] = {
+      {"/", 0, 1, 3}, {"A", 1, 4, 0}, {"B", 2, 4, 2}, {"C", 1, 6, 1}, {"X", 1, 7, 2}, {"Y", 2, 9, 2}};
   int sum = 0, next = 1;
-  for (int k = 1; k <= 5; k++) {
+  for (int k = 1; k <= 6; k++) {
+    uint8_t dp = 99;
     uint16_t ft = 0, cnt = 0;
     char nb[ListCodec::kRawNameCap];
-    TEST_ASSERT_TRUE(fo.folder((uint16_t)k, ft, cnt, nb, sizeof nb));
+    TEST_ASSERT_TRUE(fo.folder((uint16_t)k, dp, ft, cnt, nb, sizeof nb));
     TEST_ASSERT_EQUAL_STRING(kExp[k - 1].nm, nb);
+    TEST_ASSERT_EQUAL_INT(kExp[k - 1].depth, dp);
     TEST_ASSERT_EQUAL_INT(kExp[k - 1].first, ft);
     TEST_ASSERT_EQUAL_INT(kExp[k - 1].cnt, cnt);
-    TEST_ASSERT_EQUAL_INT(next, ft);                       // діапазони суцільні й не перекриваються
+    TEST_ASSERT_EQUAL_INT(next, ft);                       // діапазони суцільні, зростають; у проміжної from = from наступного запису
     next += cnt;
     sum += cnt;
   }
   TEST_ASSERT_EQUAL_INT(10, sum);                          // Σ кількостей = число треків
+  uint8_t dp;
   uint16_t a, b;
   char nb[64];
-  TEST_ASSERT_FALSE(fo.folder(0, a, b, nb, sizeof nb));
-  TEST_ASSERT_FALSE(fo.folder(6, a, b, nb, sizeof nb));
-  TEST_ASSERT_TRUE(ListCodec::foldersConsistent(PlaylistLists::Folders(x.pl), 5, 10));
+  TEST_ASSERT_FALSE(fo.folder(0, dp, a, b, nb, sizeof nb));
+  TEST_ASSERT_FALSE(fo.folder(7, dp, a, b, nb, sizeof nb));
+  TEST_ASSERT_TRUE(ListCodec::foldersConsistent(PlaylistLists::Folders(x.pl), 6, 10));
   // довільний (не послідовний) порядок k дає те саме (курсор не псує пошук)
-  TEST_ASSERT_TRUE(fo.folder(4, a, b, nb, sizeof nb));
+  TEST_ASSERT_TRUE(fo.folder(5, dp, a, b, nb, sizeof nb));
   TEST_ASSERT_EQUAL_STRING("X", nb);
-  TEST_ASSERT_TRUE(fo.folder(2, a, b, nb, sizeof nb));
-  TEST_ASSERT_EQUAL_STRING("B", nb);
+  TEST_ASSERT_TRUE(fo.folder(2, dp, a, b, nb, sizeof nb));
+  TEST_ASSERT_EQUAL_STRING("A", nb);
   TEST_ASSERT_EQUAL_INT(4, a);
+  TEST_ASSERT_EQUAL_INT(0, b);
+  // кадр: те саме через збирач сторінки (4 поля на запис)
+  char page[ListPage::kBuf];
+  uint16_t n = 0;
+  size_t fl = ListPage::folderPage(page, 1, 1, 32, 6, fo, n);
+  TEST_ASSERT_EQUAL_INT(6, n);
+  Frame f;
+  TEST_ASSERT_TRUE(parseFrame(page, fl, f));
+  TEST_ASSERT_EQUAL_STRING("FLIST,1,1,6,0,1,3,/,1,4,0,A,2,4,2,B,1,6,1,C,1,7,2,X,2,9,2,Y", f.body);
+}
+
+void test_folder_root_with_zero_own_tracks_is_first() {
+  Fx x;
+  x.folder(-1, "/");                 // корінь без власних треків
+  x.folder(0, "Music");
+  x.folder(1, "Rock");
+  x.tracks(2, "t");                  // 1..2 у Music/Rock
+  PlaylistLists::Folders fo(x.pl);
+  TEST_ASSERT_EQUAL_INT(3, fo.count());
+  uint8_t dp;
+  uint16_t ft, cnt;
+  char nb[64];
+  TEST_ASSERT_TRUE(fo.folder(1, dp, ft, cnt, nb, sizeof nb));
+  TEST_ASSERT_EQUAL_STRING("/", nb);
+  TEST_ASSERT_EQUAL_INT(0, dp);
+  TEST_ASSERT_EQUAL_INT(1, ft);
+  TEST_ASSERT_EQUAL_INT(0, cnt);
+  TEST_ASSERT_TRUE(ListCodec::foldersConsistent(fo, 3, 2));
+}
+
+void test_folder_empty_list_has_zero_folders() {
+  Fx x;                              // нічого не додано
+  PlaylistLists::Folders fo(x.pl);
+  TEST_ASSERT_EQUAL_INT(0, fo.count());
+  Fx y;
+  y.folder(-1, "/");                 // є запис кореня, але треків немає: не видається
+  y.folder(0, "A");
+  PlaylistLists::Folders fy(y.pl);
+  TEST_ASSERT_EQUAL_INT(0, fy.count());
+  TEST_ASSERT_TRUE(ListCodec::foldersConsistent(fy, 0, 0));
 }
 
 void test_folder_trailing_empty_after_overflow_is_skipped() {
@@ -206,6 +253,81 @@ void test_folder_trailing_empty_after_overflow_is_skipped() {
   PlaylistLists::Folders fo(x.pl);
   TEST_ASSERT_EQUAL_INT(1, fo.count());
   TEST_ASSERT_TRUE(ListCodec::foldersConsistent(fo, 1, 2));
+}
+
+// LISTID.папок у обрізаному списку: Overflow посеред вкладеного дерева; після trimEmptyTail лишається узгоджений префікс.
+void test_listid_folders_after_trim_empty_tail() {
+  Fx x;
+  x.folder(-1, "/");
+  x.tracks(1, "r");
+  x.folder(0, "Music");              // 1: проміжна
+  x.folder(1, "Rock");               // 2
+  x.tracks(2, "k");                  // 2..3
+  x.folder(0, "Other");              // 3: проміжна, зареєстрована перед треком, що не влізло
+  x.folder(3, "New");                // 4: так само
+  // Overflow: треку немає → хвіст із двох записів count = 0
+  TEST_ASSERT_EQUAL_INT(5, x.pl.folders());
+  x.pl.trimEmptyTail();
+  TEST_ASSERT_EQUAL_INT(3, x.pl.folders());
+  PlaylistLists::Folders fo(x.pl);
+  const uint16_t nf = fo.count();
+  TEST_ASSERT_EQUAL_INT(3, nf);                            // "/", Music, Rock
+  TEST_ASSERT_TRUE(ListCodec::foldersConsistent(fo, nf, x.pl.tracks()));
+  ListHub hub;
+  const uint16_t id = hub.onReady(x.pl, true, nf);
+  TEST_ASSERT_EQUAL_UINT16(3, hub.folders());
+  char b[ListPage::kIdBuf];
+  ListPage::listIdFrame(b, id, hub.tracks(), hub.folders(), hub.truncated());
+  Frame f;
+  TEST_ASSERT_TRUE(parseFrame(b, strlen(b), f));
+  TEST_ASSERT_EQUAL_STRING("LISTID,1,3,3,1", f.body);
+}
+
+// M12b: номер запису FLIST ≠ внутрішній індекс папки (Dead — порожня гілка — не видається); кожен трек у рівно одному записі
+void test_v6_flist_record_numbers_are_not_internal_indices() {
+  Fx x;
+  x.folder(-1, "/");       // 0
+  x.folder(0, "Music");    // 1
+  x.folder(1, "Classic");  // 2
+  x.folder(2, "Bach");     // 3
+  x.tracks(3, "b");
+  x.folder(1, "Rock");     // 4
+  x.tracks(4, "r");
+  x.folder(1, "Dead");     // 5: порожня гілка
+  x.folder(1, "New");      // 6
+  x.tracks(1, "n");
+  x.folder(0, "Other");    // 7
+  x.folder(7, "New");      // 8
+  x.tracks(2, "n");
+  PlaylistLists::Folders fo(x.pl);
+  TEST_ASSERT_EQUAL_UINT16(9, x.pl.folders());
+  TEST_ASSERT_EQUAL_UINT16(8, fo.count());
+  static const char* const kNm[8] = {"/", "Music", "Classic", "Bach", "Rock", "New", "Other", "New"};
+  static const uint8_t kDp[8] = {0, 1, 2, 3, 2, 2, 1, 2};
+  static const uint16_t kFirst[8] = {1, 1, 1, 1, 4, 8, 9, 9};
+  static const uint16_t kCnt[8] = {0, 0, 0, 3, 4, 1, 0, 2};
+  static const int kInternal[8] = {0, 1, 2, 3, 4, 6, 7, 8};
+  for (uint16_t k = 1; k <= 8; k++) {
+    uint8_t dp;
+    uint16_t first, cnt;
+    char nm[16];
+    TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, nm, sizeof nm));
+    TEST_ASSERT_EQUAL_STRING(kNm[k - 1], nm);
+    TEST_ASSERT_EQUAL_UINT8(kDp[k - 1], dp);
+    TEST_ASSERT_EQUAL_UINT16(kFirst[k - 1], first);
+    TEST_ASSERT_EQUAL_UINT16(kCnt[k - 1], cnt);
+  }
+  for (uint16_t t = 0; t < 10; t++) {
+    int hit = 0;
+    for (uint16_t k = 1; k <= 8; k++) {
+      uint8_t dp;
+      uint16_t first, cnt;
+      char nm[16];
+      TEST_ASSERT_TRUE(fo.folder(k, dp, first, cnt, nm, sizeof nm));
+      if (cnt && (uint16_t)(t + 1) >= first && (uint16_t)(t + 1) < (uint16_t)(first + cnt)) { hit++; TEST_ASSERT_EQUAL_INT(kInternal[k - 1], x.pl.folderOf(t)); }
+    }
+    TEST_ASSERT_EQUAL_INT(1, hit);
+  }
 }
 
 void test_folder_name_long_cyrillic_cut_at_48() {
@@ -223,9 +345,9 @@ void test_folder_name_long_cyrillic_cut_at_48() {
   Frame f;
   TEST_ASSERT_TRUE(parseFrame(page, fl, f));
   char* a[12];
-  TEST_ASSERT_EQUAL_INT(7, splitComma(f.body, a, 12));     // FLIST,id,перший,n,трек,кількість,імʼя
-  TEST_ASSERT_EQUAL_INT(48, (int)strlen(a[6]));            // 24 × «ж» = 48 Б рівно
-  TEST_ASSERT_TRUE(validUtf8(a[6]));
+  TEST_ASSERT_EQUAL_INT(8, splitComma(f.body, a, 12));     // FLIST,id,перший,n,глибина,трек,кількість,імʼя
+  TEST_ASSERT_EQUAL_INT(48, (int)strlen(a[7]));            // 24 × «ж» = 48 Б рівно
+  TEST_ASSERT_TRUE(validUtf8(a[7]));
 }
 
 // ================================================================ кадри за прикладами контракту (розд. 8)
@@ -261,7 +383,7 @@ void test_contract_examples_list_and_flist() {
     uint16_t n = 0;
     size_t fl = ListPage::folderPage(page, 3, 1, 8, 3, fo, n);
     TEST_ASSERT_EQUAL_INT(3, n);
-    TEST_ASSERT_EQUAL_STRING("$FLIST,3,1,3,1,12,/,13,40,Rock,53,1183,Привіт*56\n", page);
+    TEST_ASSERT_EQUAL_STRING("$FLIST,3,1,3,0,1,12,/,1,13,40,Rock,1,53,1183,Привіт*4A\n", page);
     TEST_ASSERT_EQUAL_INT((int)strlen(page), (int)fl);
   }
 }
@@ -394,11 +516,11 @@ void test_folder_paging_sum_equals_tracks_and_no_overlap() {
     size_t fl = ListPage::folderPage(page, 2, next, 32, F, fo, n);
     Frame f;
     TEST_ASSERT_TRUE(fl > 0 && parseFrame(page, fl, f));
-    char* a[4 + 3 * 32 + 1];
-    int argc = splitComma(f.body, a, 4 + 3 * 32 + 1);
-    TEST_ASSERT_EQUAL_INT(4 + 3 * n, argc);
+    char* a[4 + 4 * 32 + 1];
+    int argc = splitComma(f.body, a, 4 + 4 * 32 + 1);
+    TEST_ASSERT_EQUAL_INT(4 + 4 * n, argc);                   // v6: 4 поля на запис
     for (int i = 0; i < n; i++) {
-      uint32_t ft = (uint32_t)atoi(a[4 + 3 * i]), cnt = (uint32_t)atoi(a[5 + 3 * i]);
+      uint32_t ft = (uint32_t)atoi(a[5 + 4 * i]), cnt = (uint32_t)atoi(a[6 + 4 * i]);
       TEST_ASSERT_EQUAL_UINT32(nextTrack, ft);                // не перекриваються, без дір
       TEST_ASSERT_TRUE(cnt >= 1);
       nextTrack += cnt;
@@ -612,7 +734,11 @@ int main(int, char**) {
   RUN_TEST(test_names_one_based_and_bounds);
   RUN_TEST(test_names_long_are_clipped_not_dropped);
   RUN_TEST(test_cyrillic_name_cut_on_char_boundary);
-  RUN_TEST(test_folder_adapter_skips_ancestors_without_tracks);
+  RUN_TEST(test_folder_adapter_v6_root_intermediate_and_skips_empty_branches);
+  RUN_TEST(test_folder_root_with_zero_own_tracks_is_first);
+  RUN_TEST(test_folder_empty_list_has_zero_folders);
+  RUN_TEST(test_listid_folders_after_trim_empty_tail);
+  RUN_TEST(test_v6_flist_record_numbers_are_not_internal_indices);
   RUN_TEST(test_folder_trailing_empty_after_overflow_is_skipped);
   RUN_TEST(test_folder_name_long_cyrillic_cut_at_48);
   RUN_TEST(test_contract_examples_list_and_flist);
@@ -630,3 +756,4 @@ int main(int, char**) {
   RUN_TEST(test_worst_page_valid);
   return UNITY_END();
 }
+

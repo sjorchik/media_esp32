@@ -6,7 +6,7 @@
 #include <strings.h>
 
 Scanner::Level Scanner::mkLevel(int h, uint16_t pathLen) const {
-  return Level{h, pathLen, 0};
+  return Level{(int8_t)h, (uint8_t)pathLen, 0};
 }
 
 void Scanner::start(IMedia& m, Playlist& pl) {
@@ -143,5 +143,6 @@ void Scanner::advance() {
   if (!e_.isDir) return;
   descend(e_.name, strlen(e_.name));
 }
+
 
 

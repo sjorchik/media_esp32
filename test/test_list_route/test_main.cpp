@@ -111,7 +111,7 @@ static void test_constants_and_rescodes() {
   TEST_ASSERT_EQUAL_STRING("", resCode(Res::Ok));
   TEST_ASSERT_EQUAL_INT(7, (int)Res::BtFail);
   TEST_ASSERT_EQUAL_INT(8, (int)Res::StaleList);
-  TEST_ASSERT_EQUAL_INT(5, kProtoVer);  // M11c2b: proto_ver 4 → 5 (у M11c1 було 4)
+  TEST_ASSERT_EQUAL_INT(6, kProtoVer);  // M12b: proto_ver 5 → 6 (M11c2b: 4 → 5)
 }
 
 // ---------- Cmd: розмір, арність конструктора, arg2 ----------
@@ -446,11 +446,12 @@ static void test_cross_escape_list() {
 }
 
 struct FolderSet {
-  struct F { uint16_t first, count; const char* name; };
+  struct F { uint8_t depth; uint16_t first, count; const char* name; };  // M12b: depth першим полем
   const F* f;
   uint16_t n;
-  bool folder(uint16_t k, uint16_t& ft, uint16_t& cnt, char* name, size_t cap) const {
+  bool folder(uint16_t k, uint8_t& dp, uint16_t& ft, uint16_t& cnt, char* name, size_t cap) const {
     if (k < 1 || k > n) return false;
+    dp = f[k - 1].depth;
     ft = f[k - 1].first;
     cnt = f[k - 1].count;
     strncpy(name, f[k - 1].name, cap - 1);
@@ -465,15 +466,15 @@ static void test_cross_escape_flist() {
   longName[p++] = 'a';
   for (int i = 0; i < 40; i++) { longName[p++] = (char)0xD0; longName[p++] = (char)0xBF; }  // 81 Б -> 47 Б (межа 48 Б усередині символу)
   longName[p] = 0;
-  const FolderSet::F fs[] = {{1, 12, "/"},           {13, 40, "Rock, 100%"}, {53, 1183, "Привіт"}, {1236, 3, "a*b$c"},
-                             {1239, 9, "l1\nl2\x01"}, {1248, 7, longName},    {1255, 1, ""},        {1256, 2, "%2C,%"}};
+  const FolderSet::F fs[] = {{0, 1, 12, "/"},           {1, 13, 40, "Rock, 100%"}, {2, 53, 1183, "Привіт"}, {15, 1236, 3, "a*b$c"},
+                             {3, 1239, 9, "l1\nl2\x01"}, {1, 1248, 7, longName},    {7, 1255, 1, ""},        {0, 1256, 2, "%2C,%"}};
   const uint16_t nf = (uint16_t)(sizeof fs / sizeof fs[0]);
   FolderSet ff{fs, nf};
 
   uint16_t first = 1;
   while (first <= nf) {
     char buf[ListCodec::kBufCap], fr[ListCodec::kFrameBufCap];
-    ListCodec::Built b = ListCodec::buildFolderList(buf, sizeof buf, 9, first, 1, nf, ff);  // 1 папка = 6 аргументів ≤ 8 (ліміт encodeFrame)
+    ListCodec::Built b = ListCodec::buildFolderList(buf, sizeof buf, 9, first, 1, nf, ff);  // 1 папка = 7 аргументів ≤ 8 (ліміт encodeFrame)
     TEST_ASSERT_EQUAL_UINT16(1, b.n);
     size_t fl = ListCodec::wrapBody(buf, b.len, fr, sizeof fr);
     TEST_ASSERT_TRUE(fl > 0 && fl <= ListCodec::kFrameMax);
@@ -481,20 +482,22 @@ static void test_cross_escape_flist() {
     expectParsedFrame(fr, fl, cap);
     char* f[20];
     size_t n = splitFields(cap.body, f, 20);
-    TEST_ASSERT_EQUAL_INT(7, (int)n);
+    TEST_ASSERT_EQUAL_INT(8, (int)n);                          // FLIST,id,перший,n,глибина,трек,кількість,імʼя
     TEST_ASSERT_EQUAL_STRING("FLIST", f[0]);
-    char exp[100], t1[16], t2[16];
+    char exp[100], t0[16], t1[16], t2[16];
     refCut(fs[first - 1].name, ListCodec::kFolderNameMax, exp);
+    snprintf(t0, sizeof t0, "%u", (unsigned)fs[first - 1].depth);
     snprintf(t1, sizeof t1, "%u", (unsigned)fs[first - 1].first);
     snprintf(t2, sizeof t2, "%u", (unsigned)fs[first - 1].count);
-    TEST_ASSERT_EQUAL_STRING(t1, f[4]);
-    TEST_ASSERT_EQUAL_STRING(t2, f[5]);
-    TEST_ASSERT_EQUAL_STRING_MESSAGE(exp, f[6], fs[first - 1].name);
+    TEST_ASSERT_EQUAL_STRING(t0, f[4]);
+    TEST_ASSERT_EQUAL_STRING(t1, f[5]);
+    TEST_ASSERT_EQUAL_STRING(t2, f[6]);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(exp, f[7], fs[first - 1].name);
 
-    proto::Arg args[7] = {proto::Arg::N(9), proto::Arg::N(first), proto::Arg::N(1), proto::Arg::N(fs[first - 1].first),
-                          proto::Arg::N(fs[first - 1].count), proto::Arg::S(exp), proto::Arg::N(0)};
+    proto::Arg args[8] = {proto::Arg::N(9), proto::Arg::N(first), proto::Arg::N(1), proto::Arg::N(fs[first - 1].depth),
+                          proto::Arg::N(fs[first - 1].first), proto::Arg::N(fs[first - 1].count), proto::Arg::S(exp), proto::Arg::N(0)};
     char ef[proto::kMaxFrame + 1];
-    size_t el = proto::encodeFrame(ef, sizeof ef, "FLIST", args, 6);
+    size_t el = proto::encodeFrame(ef, sizeof ef, "FLIST", args, 7);
     TEST_ASSERT_EQUAL_UINT32(fl, el);
     TEST_ASSERT_TRUE_MESSAGE(memcmp(ef, fr, fl) == 0, "кадр wrapBody != encodeFrame (FLIST)");
     first++;
@@ -564,3 +567,4 @@ int main(int, char**) {
   RUN_TEST(test_isource_playfile_default);
   return UNITY_END();
 }
+

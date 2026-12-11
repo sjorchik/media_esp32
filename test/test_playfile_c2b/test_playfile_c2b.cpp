@@ -3,7 +3,7 @@
 //  - еквівалентність checkPlayFile ≡ ListCodec::decide(Op::PlayFile) на сітці комбінацій;
 //  - синтаксис через proto::parseListCmd (як у роутері): «+1», «0x», «,3,4», 0, 65536;
 //  - Cmd::setArgs (id = 0 лишається «заданим»), ListCodec::playKind, приклади кадрів розд. 8;
-//  - HELLO: HELLO,4 → ReadyOnly (лише READY,5), HELLO,5 → Full; READY,1.1.1,5.
+//  - HELLO (M12b, proto 6): HELLO,5 → ReadyOnly (лише READY,1.2.0,6), HELLO,6 → Full; READY,1.2.0,6.
 // Що тут НЕ покривається (потрібне залізо): SdSource::playFile (nav_.jump + playTrack, SCOPE/SHUF/REP, резюме NVS),
 // SourceManager::handlePlayFile, UsbSource::playFile, Link::send, порядок TRACK/FOLDER/META/TIME/STATE на дроті.
 #include <initializer_list>
@@ -180,7 +180,7 @@ static void test_err_codes_and_frames() {
 
 static void test_request_frames() {
   const struct { const char* body; const char* frame; } ex[] = {
-      {"PLAYFILE,57", "$PLAYFILE,57*2C\n"}, {"PLAYFILE,57,3", "$PLAYFILE,57,3*33\n"}, {"HELLO,5", "$HELLO,5*5B\n"}, {"HELLO,4", "$HELLO,4*5A\n"}};
+      {"PLAYFILE,57", "$PLAYFILE,57*2C\n"}, {"PLAYFILE,57,3", "$PLAYFILE,57,3*33\n"}, {"HELLO,5", "$HELLO,5*5B\n"}, {"HELLO,6", "$HELLO,6*58\n"}};
   for (const auto& e : ex) {
     char buf[64];
     snprintf(buf, sizeof buf, "$%s*%02X\n", e.body, xorSum(e.body, strlen(e.body)));
@@ -188,9 +188,9 @@ static void test_request_frames() {
   }
 }
 
-static void test_version_5() {
-  TEST_ASSERT_EQUAL_INT(5, kProtoVer);
-  TEST_ASSERT_EQUAL_STRING("1.1.1", FW_VERSION);
+static void test_version_6() {
+  TEST_ASSERT_EQUAL_INT(6, kProtoVer);
+  TEST_ASSERT_EQUAL_STRING("1.2.0", FW_VERSION);
   char buf[kMaxFrame + 1];
   Arg a[] = {Arg::T(FW_VERSION), Arg::N(kProtoVer)};  // як Events::ready()
   TEST_ASSERT_GREATER_THAN(0, (int)encodeFrame(buf, sizeof buf, "READY", a, 2));
@@ -198,25 +198,25 @@ static void test_version_5() {
   char body[kMaxFrame + 1];
   memcpy(body, buf + 1, n - 5);
   body[n - 5] = 0;
-  TEST_ASSERT_EQUAL_STRING("READY,1.1.1,5", body);
+  TEST_ASSERT_EQUAL_STRING("READY,1.2.0,6", body);
 }
 
-static void test_hello_policy_v5() {
+static void test_hello_policy_v6() {
   long v = 0;
-  TEST_ASSERT_TRUE(helloVerdict("4", kProtoVer, v) == HelloVerdict::ReadyOnly);  // HELLO,4 → лише READY,5 (без стану й ERR)
-  TEST_ASSERT_EQUAL_INT(4, (int)v);
-  TEST_ASSERT_TRUE(helloVerdict("5", kProtoVer, v) == HelloVerdict::Full);       // HELLO,5 → READY + повний стан (з LISTID)
+  TEST_ASSERT_TRUE(helloVerdict("5", kProtoVer, v) == HelloVerdict::ReadyOnly);  // HELLO,5 → лише READY,1.2.0,6 (без стану й ERR)
   TEST_ASSERT_EQUAL_INT(5, (int)v);
-  for (const char* old : {"0", "1", "2", "3", "6", "65535"}) TEST_ASSERT_TRUE(helloVerdict(old, kProtoVer, v) == HelloVerdict::ReadyOnly);
-  for (const char* bad : {"", "abc", "-5", "+5", "5 ", "0x5", "5.0"}) TEST_ASSERT_TRUE(helloVerdict(bad, kProtoVer, v) == HelloVerdict::BadArg);
+  TEST_ASSERT_TRUE(helloVerdict("6", kProtoVer, v) == HelloVerdict::Full);       // HELLO,6 → READY + повний стан (з LISTID)
+  TEST_ASSERT_EQUAL_INT(6, (int)v);
+  for (const char* old : {"0", "1", "2", "3", "4", "7", "65535"}) TEST_ASSERT_TRUE(helloVerdict(old, kProtoVer, v) == HelloVerdict::ReadyOnly);
+  for (const char* bad : {"", "abc", "-6", "+6", "6 ", "0x6", "6.0"}) TEST_ASSERT_TRUE(helloVerdict(bad, kProtoVer, v) == HelloVerdict::BadArg);
   TEST_ASSERT_TRUE(helloVerdict(nullptr, kProtoVer, v) == HelloVerdict::BadArg);
   // повний шлях: кадр → парсер тіла → вердикт, як у Router::dispatch
   char body[16];
-  snprintf(body, sizeof body, "HELLO,4");
+  snprintf(body, sizeof body, "HELLO,5");
   Msg m;
   TEST_ASSERT_TRUE(splitBody(body, m));
   TEST_ASSERT_TRUE(helloVerdict(m.args[0], kProtoVer, v) == HelloVerdict::ReadyOnly);
-  snprintf(body, sizeof body, "HELLO,5");
+  snprintf(body, sizeof body, "HELLO,6");
   TEST_ASSERT_TRUE(splitBody(body, m));
   TEST_ASSERT_TRUE(helloVerdict(m.args[0], kProtoVer, v) == HelloVerdict::Full);
 }
@@ -242,8 +242,9 @@ int main(int, char**) {
   RUN_TEST(test_play_kind);
   RUN_TEST(test_err_codes_and_frames);
   RUN_TEST(test_request_frames);
-  RUN_TEST(test_version_5);
-  RUN_TEST(test_hello_policy_v5);
+  RUN_TEST(test_version_6);
+  RUN_TEST(test_hello_policy_v6);
   RUN_TEST(test_cmd_table_v5);
   return UNITY_END();
 }
+

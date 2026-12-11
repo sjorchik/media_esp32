@@ -1,5 +1,5 @@
 // M11b: ListCodec (proto/list_codec.h) — збирачі LIST/FLIST/LISTID, лічильник LISTID, матриця станів, перевірка аргументів,
-// приклади кадрів розд. 8 контракту v5 через справжню proto::xorSum. Пункти розд. 9 чернетки: (1)-(5), чисті частини (6)-(7).
+// приклади кадрів розд. 8 контракту v5/v6 через справжню proto::xorSum. Пункти розд. 9 чернетки: (1)-(5), чисті частини (6)-(7).
 // ВІДКЛАДЕНО до M11c (потребують SourceManager/роутера/IMedia або зміненого proto_table.h):
 //   (1) таблиця kCmds: арність LIST=2, FLIST=2, PLAYFILE=1..2 (потрібна зміна proto_table.h; тут арність перевіряє ListCodec::parseArgs);
 //   (7) SHUF 0/1 і SCOPE 0/1 при PLAYFILE між папками, REP без змін, один запис резюме NVS;  (8) нуль звернень до носія під час LIST/FLIST.
@@ -31,11 +31,12 @@ struct FakeNames {
 };
 
 struct FakeFolders {
-  struct F { uint16_t first, count; const char* name; };
+  struct F { uint8_t depth; uint16_t first, count; const char* name; };  // M12b: depth першим полем
   const F* f;
   uint16_t n;
-  bool folder(uint16_t k, uint16_t& ft, uint16_t& cnt, char* name, size_t cap) const {
+  bool folder(uint16_t k, uint8_t& dp, uint16_t& ft, uint16_t& cnt, char* name, size_t cap) const {
     if (k < 1 || k > n) return false;
+    dp = f[k - 1].depth;
     ft = f[k - 1].first;
     cnt = f[k - 1].count;
     strncpy(name, f[k - 1].name, cap - 1);
@@ -55,11 +56,12 @@ struct RepeatName {  // однакове імʼя для всіх номерів
   }
 };
 
-struct RepeatFolder {  // папка k: перший трек 1000+k (4 цифри), 1000 треків, імʼя s
+struct RepeatFolder {  // папка k: depth 1, перший трек 1000+k (4 цифри), 1000 треків, імʼя s
   const char* s;
   uint16_t n;
-  bool folder(uint16_t k, uint16_t& ft, uint16_t& cnt, char* name, size_t cap) const {
+  bool folder(uint16_t k, uint8_t& dp, uint16_t& ft, uint16_t& cnt, char* name, size_t cap) const {
     if (k < 1 || k > n) return false;
+    dp = 1;
     ft = (uint16_t)(1000 + k);
     cnt = 1000;
     strncpy(name, s, cap - 1);
@@ -120,17 +122,17 @@ static void expectWrapped(const char* body, size_t len, const char* expectedFram
 // ---------- (2) приклади розд. 8 контракту v5 + приклади v4 ----------
 static void test_example_frames_checksum() {
   static const char* const kV5[] = {
-      "$LIST,1,16*34", "$LIST,1201,32*01", "$FLIST,1,8*4D", "$PLAYFILE,57*2C", "$PLAYFILE,57,3*33", "$HELLO,5*5B",
+      "$LIST,1,16*34", "$LIST,1201,32*01", "$FLIST,1,8*4D", "$PLAYFILE,57*2C", "$PLAYFILE,57,3*33", "$HELLO,5*5B", "$HELLO,6*58",
       "$LISTID,3,1235,3,1*3B", "$LISTID,0,0,0,0*0F",
       "$LIST,3,1,4,Intro,Song %2C one,Привіт,Track 04*38",
-      "$FLIST,3,1,3,1,12,/,13,40,Rock,53,1183,Привіт*56",
+      "$FLIST,3,1,3,0,1,12,/,1,13,40,Rock,1,53,1183,Привіт*4A",
       "$ERR,bad_state,LIST*08", "$ERR,no_media,LIST*7D", "$ERR,bad_arg,LIST*0B", "$ERR,bad_arg,FLIST*4D",
       "$ERR,bad_state,PLAYFILE*08", "$ERR,bad_arg,PLAYFILE*0B", "$ERR,stale_list,PLAYFILE*75"};
   static const char* const kV4[] = {"$HB,1*17", "$PLAY*04", "$SRC,sd*79", "$STATE,sd,play,0,0*44", "$LVL,sd,-20*6E",
                                     "$BTPAIR*1C", "$BTFORGET*1B", "$BT,pairing,*7C", "$SCOPE,1*57", "$AUTOSTART,0*53"};
   for (const char* f : kV5) checkFrame(f);
   for (const char* f : kV4) checkFrame(f);
-  TEST_ASSERT_EQUAL_UINT32(17, sizeof kV5 / sizeof kV5[0]);
+  TEST_ASSERT_EQUAL_UINT32(18, sizeof kV5 / sizeof kV5[0]);
   TEST_ASSERT_EQUAL_UINT32(10, sizeof kV4 / sizeof kV4[0]);
 }
 
@@ -271,15 +273,15 @@ static void test_list_frames_always_fit_255() {
 }
 
 // ---------- (4) збирач FLIST ----------
-static const FakeFolders::F kF3[] = {{1, 12, "/"}, {13, 40, "Rock"}, {53, 1183, "Привіт"}};
+static const FakeFolders::F kF3[] = {{0, 1, 12, "/"}, {1, 13, 40, "Rock"}, {1, 53, 1183, "Привіт"}};
 
 static void test_flist_example_frame_and_ranges() {
   FakeFolders ff{kF3, 3};
   char buf[kBufCap];
   Built b = buildFolderList(buf, sizeof buf, 3, 1, 8, 3, ff);
   TEST_ASSERT_EQUAL_UINT16(3, b.n);
-  TEST_ASSERT_EQUAL_STRING("FLIST,3,1,3,1,12,/,13,40,Rock,53,1183,Привіт", buf);
-  expectWrapped(buf, b.len, "$FLIST,3,1,3,1,12,/,13,40,Rock,53,1183,Привіт*56");
+  TEST_ASSERT_EQUAL_STRING("FLIST,3,1,3,0,1,12,/,1,13,40,Rock,1,53,1183,Привіт", buf);
+  expectWrapped(buf, b.len, "$FLIST,3,1,3,0,1,12,/,1,13,40,Rock,1,53,1183,Привіт*4A");
   TEST_ASSERT_TRUE(foldersConsistent(ff, 3, 1235));  // Σ12+40+1183 = 1235 = «треків» з LISTID
   // LISTID для тих самих чисел
   char lb[40];
@@ -289,10 +291,10 @@ static void test_flist_example_frame_and_ranges() {
 }
 
 static void test_flist_consistency_detects_errors() {
-  const FakeFolders::F gap[] = {{1, 12, "/"}, {14, 40, "Rock"}};       // щілина
-  const FakeFolders::F overlap[] = {{1, 12, "/"}, {12, 40, "Rock"}};   // перекриття
-  const FakeFolders::F zero[] = {{1, 12, "/"}, {13, 0, "Empty"}};      // папка без треків
-  const FakeFolders::F late[] = {{2, 12, "/"}};                        // не з треку 1
+  const FakeFolders::F gap[] = {{0, 1, 12, "/"}, {1, 14, 40, "Rock"}};       // щілина
+  const FakeFolders::F overlap[] = {{0, 1, 12, "/"}, {1, 12, 40, "Rock"}};   // перекриття
+  const FakeFolders::F zero[] = {{0, 1, 12, "/"}, {1, 13, 0, "Empty"}};      // хвіст без треків (v6: count = 0 лише у проміжної)
+  const FakeFolders::F late[] = {{0, 2, 12, "/"}};                           // не з треку 1
   TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{gap, 2}, 2, 52));
   TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{overlap, 2}, 2, 52));
   TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{zero, 2}, 2, 12));
@@ -308,25 +310,158 @@ static void test_flist_budget_and_name_limit() {
   RepeatFolder rf{name, 100};
   char buf[kBufCap];
   Built b = buildFolderList(buf, sizeof buf, 3, 1, 32, 100, rf);
-  TEST_ASSERT_EQUAL_UINT16(4, b.n);  // 11 + 4*59 = 247; 5-й дав би 306
-  TEST_ASSERT_EQUAL_UINT32(247, b.len);
+  TEST_ASSERT_EQUAL_UINT16(3, b.n);  // v6: запис ",1,1001,1000," (13) + 48 = 61 Б; 11 + 3*61 = 194; 4-й дав би 255 > 250
+  TEST_ASSERT_EQUAL_UINT32(194, b.len);
   // імʼя 60 Б обрізається до 48 Б (як FOLDER)
   char longName[61];
   memset(longName, 'z', 60);
   longName[60] = 0;
-  const FakeFolders::F one[] = {{1, 5, longName}};
+  const FakeFolders::F one[] = {{1, 1, 5, longName}};
   b = buildFolderList(buf, sizeof buf, 1, 1, 1, 1, FakeFolders{one, 1});
-  TEST_ASSERT_EQUAL_STRING("FLIST,1,1,1,1,5,zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", buf);
-  TEST_ASSERT_EQUAL_UINT32(strlen("FLIST,1,1,1,1,5,") + 48, b.len);
+  TEST_ASSERT_EQUAL_STRING("FLIST,1,1,1,1,1,5,zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", buf);
+  TEST_ASSERT_EQUAL_UINT32(strlen("FLIST,1,1,1,1,1,5,") + 48, b.len);
 }
 
 static void test_flist_escaping_and_ranges() {
-  const FakeFolders::F f[] = {{1, 2, "A,B"}, {3, 4, "C*D"}};
+  const FakeFolders::F f[] = {{0, 1, 2, "A,B"}, {1, 3, 4, "C*D"}};
   char buf[kBufCap];
   Built b = buildFolderList(buf, sizeof buf, 9, 2, 5, 2, FakeFolders{f, 2});  // з другої папки
   TEST_ASSERT_EQUAL_UINT16(1, b.n);
-  TEST_ASSERT_EQUAL_STRING("FLIST,9,2,1,3,4,C%2AD", buf);
+  TEST_ASSERT_EQUAL_STRING("FLIST,9,2,1,1,3,4,C%2AD", buf);
   TEST_ASSERT_EQUAL_UINT16(0, buildFolderList(buf, sizeof buf, 9, 3, 5, 2, FakeFolders{f, 2}).n);  // перший > папок
+}
+
+// ---------- M12b: FLIST v6 (4 поля: глибина, трек, кількість, імʼя) ----------
+// Приклад із REPLY_P8f (розд. 2), дерево: "/" (2 файли) → Music → Classic → Bach (3), Music/Rock (4), Music/New (1), Other → New (2).
+// УВАГА: у REPLY приклад подано з нумерацією треків З 0 і <перший>=0, але v5 (LIST/PLAYFILE/FLIST, «Не міняти») нумерує З 1, а <перший> ≥ 1.
+// Тому тут той самий кадр у нумерації з 1 (усі «трек» і <перший> +1). Оригінал із REPLY (0-based) має чинну суму *2F — перевіряється окремо.
+static const FakeFolders::F kTree[] = {{0, 1, 2, "/"},      {1, 3, 0, "Music"}, {2, 3, 0, "Classic"}, {3, 3, 3, "Bach"},
+                                       {2, 6, 4, "Rock"},   {2, 10, 1, "New"},  {1, 11, 0, "Other"},  {2, 11, 2, "New"}};
+static const char kTreeBody[] = "FLIST,7,1,8,0,1,2,/,1,3,0,Music,2,3,0,Classic,3,3,3,Bach,2,6,4,Rock,2,10,1,New,1,11,0,Other,2,11,2,New";
+
+static void test_flist_v6_reply_example_frame() {
+  FakeFolders ff{kTree, 8};
+  char buf[kBufCap];
+  Built b = buildFolderList(buf, sizeof buf, 7, 1, 32, 8, ff);
+  TEST_ASSERT_EQUAL_UINT16(8, b.n);
+  TEST_ASSERT_EQUAL_STRING(kTreeBody, buf);
+  expectWrapped(buf, b.len, "$FLIST,7,1,8,0,1,2,/,1,3,0,Music,2,3,0,Classic,3,3,3,Bach,2,6,4,Rock,2,10,1,New,1,11,0,Other,2,11,2,New*15");
+  TEST_ASSERT_TRUE(foldersConsistent(ff, 8, 12));
+  TEST_ASSERT_FALSE(foldersConsistent(ff, 8, 13));
+  // оригінал REPLY_P8f (0-based) — лише перевірка його контрольної суми
+  checkFrame("$FLIST,7,0,8,0,0,2,/,1,2,0,Music,2,2,0,Classic,3,2,3,Bach,2,5,4,Rock,2,9,1,New,1,10,0,Other,2,10,2,New*2F");
+}
+
+// Розбір BODY сторінки: повертає кількість полів після заголовка (FLIST,id,first,n) і перевіряє n.
+static size_t fieldsAfterHeader(const char* body) {
+  size_t commas = 0;
+  for (const char* c = body; *c; c++) if (*c == ',') commas++;
+  return commas - 3;
+}
+
+static void test_flist_v6_paging_48byte_names_no_split() {
+  char name[49];
+  memset(name, 'a', 48);
+  name[48] = 0;
+  static FakeFolders::F recs[40];
+  uint16_t track = 1;
+  for (int i = 0; i < 40; i++) {
+    recs[i] = FakeFolders::F{(uint8_t)(i % 8), track, (uint16_t)(i % 3 ? 2 : 0), name};
+    track = (uint16_t)(track + recs[i].count);
+  }
+  recs[39].count = 2;
+  FakeFolders ff{recs, 40};
+  char buf[kBufCap];
+  uint16_t first = 1, seen = 0;
+  while (first <= 40) {
+    Built b = buildFolderList(buf, sizeof buf, 5, first, 32, 40, ff);
+    TEST_ASSERT_TRUE(b.n >= 1);
+    TEST_ASSERT_TRUE(b.len <= kBodyMax);
+    TEST_ASSERT_EQUAL_UINT32(4u * b.n, (uint32_t)fieldsAfterHeader(buf));  // жоден запис не розрізано: поля кратні 4
+    // кожне імʼя повне (48 Б): рахуємо входження 48 літер 'a' між комами
+    size_t full = 0;
+    for (const char* c = strstr(buf, "aaaa"); c; c = strstr(c + 48, "aaaa")) if (!strncmp(c, name, 48) && (c[48] == ',' || c[48] == 0)) full++;
+    TEST_ASSERT_EQUAL_UINT32(b.n, (uint32_t)full);
+    char hdr[32];
+    snprintf(hdr, sizeof hdr, "FLIST,5,%u,%u,", (unsigned)first, (unsigned)b.n);
+    TEST_ASSERT_EQUAL_INT(0, strncmp(buf, hdr, strlen(hdr)));
+    TEST_ASSERT_TRUE(b.n < 32);  // 48-байтні імена: 32 записи не влізають
+    char fr[kFrameBufCap];
+    TEST_ASSERT_TRUE(wrapBody(buf, b.len, fr, sizeof fr) <= kFrameMax);
+    seen = (uint16_t)(seen + b.n);
+    first = (uint16_t)(first + b.n);  // S3 продовжує з <перший>+<n>
+  }
+  TEST_ASSERT_EQUAL_UINT16(40, seen);
+}
+
+static void test_flist_v6_first_record_always_fits_worst_case() {
+  char name[49];
+  memset(name, ',', 48);  // кожна кома → %2C (3 Б): 144 Б
+  name[48] = 0;
+  const FakeFolders::F one[] = {{15, 65535, 65535, name}};
+  char buf[kBufCap];
+  (void)one;
+  static FakeFolders::F many[65];
+  for (int i = 0; i < 65; i++) many[i] = FakeFolders::F{15, 65535, 65535, name};
+  Built b = buildFolderList(buf, sizeof buf, 65535, 65000, 32, 65535, FakeFolders{many, 65});  // first > n фейка → folder() false: порожній запис, але n ≥ 1
+  TEST_ASSERT_TRUE(b.n >= 1);
+  b = buildFolderList(buf, sizeof buf, 65535, 1, 32, 65, FakeFolders{many, 65});
+  TEST_ASSERT_EQUAL_UINT16(1, b.n);  // запис = 16 + 144 = 160 Б; другий не влізає (≈ 20 + 320 > 250)
+  TEST_ASSERT_TRUE(b.len <= kBodyMax);
+  const char* tail = strstr(buf, "15,65535,65535,");
+  TEST_ASSERT_TRUE(tail != nullptr);
+  TEST_ASSERT_EQUAL_UINT32(144, (uint32_t)strlen(tail + strlen("15,65535,65535,")));
+}
+
+static void test_flist_v6_depths_0_to_15_chain() {
+  static FakeFolders::F ch[16];
+  static char nm[16][4];
+  for (int d = 0; d < 16; d++) {
+    snprintf(nm[d], sizeof nm[d], "d%d", d);
+    ch[d] = FakeFolders::F{(uint8_t)d, 1, (uint16_t)(d == 15 ? 1 : 0), d == 0 ? "/" : nm[d]};
+  }
+  FakeFolders ff{ch, 16};
+  TEST_ASSERT_TRUE(foldersConsistent(ff, 16, 1));
+  char buf[kBufCap];
+  Built b = buildFolderList(buf, sizeof buf, 2, 1, 32, 16, ff);
+  TEST_ASSERT_EQUAL_UINT16(16, b.n);
+  TEST_ASSERT_EQUAL_STRING_LEN("FLIST,2,1,16,0,1,0,/,1,1,0,d1,2,1,0,d2,", buf, 39);
+  TEST_ASSERT_TRUE(strstr(buf, ",15,1,1,d15") != nullptr);
+  // стрибок глибини (батька немає) недопустимий
+  const FakeFolders::F jump[] = {{0, 1, 1, "/"}, {2, 2, 1, "X"}};
+  TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{jump, 2}, 2, 2));
+}
+
+static void test_flist_v6_root_empty_and_intermediate_rules() {
+  // корінь count = 0 першим, проміжна, лист
+  const FakeFolders::F a[] = {{0, 1, 0, "/"}, {1, 1, 0, "A"}, {2, 1, 5, "B"}};
+  TEST_ASSERT_TRUE(foldersConsistent(FakeFolders{a, 3}, 3, 5));
+  char buf[kBufCap];
+  Built b = buildFolderList(buf, sizeof buf, 1, 1, 3, 3, FakeFolders{a, 3});
+  TEST_ASSERT_EQUAL_STRING("FLIST,1,1,3,0,1,0,/,1,1,0,A,2,1,5,B", buf);
+  // корінь не першим / два корені / порожній список із папками / непорожній без папок
+  const FakeFolders::F nr[] = {{1, 1, 5, "A"}};
+  const FakeFolders::F two[] = {{0, 1, 2, "/"}, {0, 3, 2, "/"}};
+  TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{nr, 1}, 1, 5));
+  TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{two, 2}, 2, 4));
+  TEST_ASSERT_TRUE(foldersConsistent(FakeFolders{nullptr, 0}, 0, 0));
+  TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{a, 3}, 3, 0));
+  TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{nullptr, 0}, 0, 5));
+  // порожній список: FLIST у діапазоні недійсний (перший 1 > 0 папок)
+  TEST_ASSERT_EQUAL_UINT16(0, buildFolderList(buf, sizeof buf, 0, 1, 1, 0, FakeFolders{nullptr, 0}).n);
+  // інтервал проміжної: from = перший трек наступного запису
+  const FakeFolders::F bad[] = {{0, 1, 0, "/"}, {1, 2, 3, "A"}};  // кореневий запис count 0, але A починається з 2 → щілина
+  TEST_ASSERT_FALSE(foldersConsistent(FakeFolders{bad, 2}, 2, 4));
+}
+
+static void test_flist_v6_same_names_in_different_branches() {
+  const FakeFolders::F s[] = {{0, 1, 1, "/"}, {1, 2, 0, "A"}, {2, 2, 1, "Нова папка"}, {1, 3, 0, "B"}, {2, 3, 1, "Нова папка"}};
+  FakeFolders ff{s, 5};
+  TEST_ASSERT_TRUE(foldersConsistent(ff, 5, 3));
+  char buf[kBufCap];
+  Built b = buildFolderList(buf, sizeof buf, 4, 1, 5, 5, ff);
+  TEST_ASSERT_EQUAL_UINT16(5, b.n);
+  TEST_ASSERT_EQUAL_STRING("FLIST,4,1,5,0,1,1,/,1,2,0,A,2,2,1,Нова папка,1,3,0,B,2,3,1,Нова папка", buf);
 }
 
 // ---------- (5) LISTID ----------
@@ -498,6 +633,12 @@ int main(int, char**) {
   RUN_TEST(test_flist_consistency_detects_errors);
   RUN_TEST(test_flist_budget_and_name_limit);
   RUN_TEST(test_flist_escaping_and_ranges);
+  RUN_TEST(test_flist_v6_reply_example_frame);
+  RUN_TEST(test_flist_v6_paging_48byte_names_no_split);
+  RUN_TEST(test_flist_v6_first_record_always_fits_worst_case);
+  RUN_TEST(test_flist_v6_depths_0_to_15_chain);
+  RUN_TEST(test_flist_v6_root_empty_and_intermediate_rules);
+  RUN_TEST(test_flist_v6_same_names_in_different_branches);
   RUN_TEST(test_listid_increment_and_wrap);
   RUN_TEST(test_listid_lost_once_and_no_reuse);
   RUN_TEST(test_listid_truncated_flag);
@@ -511,3 +652,4 @@ int main(int, char**) {
   RUN_TEST(test_wrap_limits);
   return UNITY_END();
 }
+

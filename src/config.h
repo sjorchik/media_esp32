@@ -21,8 +21,8 @@
 //  BT-колбеки (інші задачі) лише кладуть події в Inbox під spinlock; решту робить app.
 // ============================================================
 
-#define FW_VERSION "1.1.1"  // M11f: 1.1.0 → 1.1.1 (proto 5, автовідкриття USB при вставленні); M11c2b: 1.0.0 → 1.1.0; M9: єдине місце версії прошивки (READY,<fw>,<proto>; банер релізу додає суфікс -release)
-inline constexpr int kProtoVer = 5;   // proto_ver: єдине місце (M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,; M11c2b: 4→5, LIST/FLIST/PLAYFILE, події LISTID/LIST/FLIST, stale_list)
+#define FW_VERSION "1.2.0"  // M12b: 1.1.1 → 1.2.0 (proto 6, depth у записі FLIST); M11f: 1.1.0 → 1.1.1 (proto 5, автовідкриття USB при вставленні); M11c2b: 1.0.0 → 1.1.0; M9: єдине місце версії прошивки (READY,<fw>,<proto>; банер релізу додає суфікс -release)
+inline constexpr int kProtoVer = 6;   // proto_ver: єдине місце (M12b: 5→6, запис FLIST = <глибина>,<трек>,<кількість>,<імʼя>; M6b: 1→2, додано EQ і LVL; M6c: 2→3, видалено EQ; M7a: 3→4, BTPAIR/BTFORGET/BT,pairing,; M11c2b: 4→5, LIST/FLIST/PLAYFILE, події LISTID/LIST/FLIST, stale_list)
 
 // ---- M7b: типові значення налаштувань, що зберігаються в NVS (set_v1, формат v2) ----
 inline constexpr uint8_t kScopeDefault = 0;      // SCOPE: 0 = навігація по всьому носію
@@ -383,7 +383,7 @@ inline constexpr uint32_t kCardLossGraceMs = 400;      // M5c3: збій чит�
 static_assert(kCardLossGraceMs >= kSdDebounceMs + 100, "kCardLossGraceMs має покривати антидребезг card-detect + очікування мʼютекса");
 
 inline constexpr size_t   kPlaylistArenaBytes = 16384; // ОДНА статична арена плейлиста (кратна 4, ≤ 65535)
-inline constexpr int      kScanMaxDepth = 3;           // корінь = рівень 0; глибші каталоги ігноруються
+inline constexpr int      kScanMaxDepth = 5;           // корінь = рівень 0; глибші каталоги ігноруються (M12b: 3 → 5; Scanner::Level стиснуто до 3 Б, +2 FsFile у sd_media)
 inline constexpr size_t   kMediaNameMax = 256;         // буфер імені запису (UTF-8 + NUL)
 inline constexpr size_t   kScanPathMax = 256;          // буфер шляху під час скану
 inline constexpr uint32_t kScanSliceMs = 15;           // порція скану за ітерацію loopTask
@@ -527,6 +527,7 @@ inline constexpr uint32_t kAudioUnmuteRetryWaitMs = 100;  // повтор unmute
 inline constexpr uint32_t kAudioUnmuteRetryGapMs = 250;   // пауза між повторами
 inline constexpr uint8_t  kAudioUnmuteRetryMax = 5;       // скільки повторів; далі здаємось (DAC лишається замʼюченим до наступної зміни стану/треку)
 inline constexpr uint32_t kAudioUnmuteLockWaitMs = 2000;  // AudioOut::unmute(): мʼютекс, коли DAC ще замʼючений (див. примітку в audio_out.cpp)
+
 
 
 

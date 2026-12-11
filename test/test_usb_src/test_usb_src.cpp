@@ -139,13 +139,13 @@ void test_scan_skips_nonmp3_hidden_dot_long_deep() {
   Node longN = F("whatever.mp3");
   longN.longName = true;
   v.root = D("", {F("a.mp3"), F("a.mp3.bak"), F(".hid.mp3"), F("h.mp3", true), longN, F("mp3"), F(".mp3"), F("Z.mP3"),
-                  D("L1", {D("L2", {D("L3", {F("ok.mp3"), D("L4", {F("deep.mp3")})})})})});
+                  D("L1", {D("L2", {D("L3", {F("ok.mp3"), D("L4", {F("ok4.mp3"), D("L5", {F("ok5.mp3"), D("L6", {F("deep.mp3")})})})})})})});
   Playlist pl;
   Scanner sc;
   runScan(sc, v, pl);
-  TEST_ASSERT_EQUAL_UINT16(3, pl.tracks());  // a.mp3, Z.mP3, ok.mp3 (L3 — рівень 3; L4 глибше kScanMaxDepth)
+  TEST_ASSERT_EQUAL_UINT16(5, pl.tracks());  // a.mp3, Z.mP3, ok.mp3, ok4.mp3, ok5.mp3 (L5 — рівень 5 = kScanMaxDepth; L6 глибше)
   TEST_ASSERT_EQUAL_STRING("/L1/L2/L3/ok.mp3", trackPath(pl, 2).c_str());
-  TEST_ASSERT_EQUAL_UINT32(1, sc.stats().deepDirs);
+  TEST_ASSERT_EQUAL_UINT32(1, sc.stats().deepDirs);  // L6
   TEST_ASSERT_EQUAL_UINT32(1, sc.stats().longName);
   TEST_ASSERT_TRUE(sc.stats().hidden >= 3);  // ".hid.mp3", "h.mp3"(hidden), ".mp3"
 }
@@ -308,4 +308,5 @@ int main() {
   RUN_TEST(test_serial_fat32_fat16_exfat);
   return UNITY_END();
 }
+
 

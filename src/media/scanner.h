@@ -36,11 +36,13 @@ class Scanner {
   const ScanStats& stats() const { return stats_; }
 
  private:
-  struct Level {
-    int h;
-    uint16_t pathLen;   // довжина path_ для цього каталогу
+  struct Level {      // M12b: 3 Б (було 8): дескриптор каталогу ≤ 127, шлях < 256
+    int8_t h;           // -1 = закрито
+    uint8_t pathLen;    // довжина path_ для цього каталогу (< kScanPathMax ≤ 256)
     uint8_t pass;       // 0 = файли, 1 = підкаталоги
   };
+  static_assert(kScanPathMax <= 256, "Level::pathLen — uint8_t");
+  static_assert(kScanMaxDepth + 1 <= 127, "Level::h — int8_t");
   using Tree = FolderTree<Playlist, (kScanMaxDepth + 1 < 16 ? (unsigned)(kScanMaxDepth + 1) : 16u)>;
   Level mkLevel(int h, uint16_t pathLen) const;
   void advance();
@@ -62,5 +64,6 @@ class Scanner {
   char path_[kScanPathMax] = {0};
   MediaEntry e_;
 };
+
 
 

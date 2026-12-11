@@ -1,5 +1,6 @@
 // Unit-тести M7b на ПК: SCOPE — набір навігації = папка поточного треку (media/scope + ShufNav::setRange + Playlist)
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
@@ -417,6 +418,92 @@ static void test_skip_stays_in_folder() {  // автопропуск битто�
   }
 }
 
+// ---------- M12b: навігація не залежить від нумерації записів FLIST v6 (корінь, проміжні папки, порожні гілки, однакові імена) ----------
+// Розкладка (індекси треків з 0): "/" (0 власних) → Music (0) → Classic (0) → Bach 0..2; Music/Rock 3..6; Music/Dead (порожня гілка);
+// Music/New 7; Other (0) → New 8..9. Внутрішні індекси папок: 0 "/", 1 Music, 2 Classic, 3 Bach, 4 Rock, 5 Dead, 6 New, 7 Other, 8 New.
+// (Номери записів FLIST проти внутрішніх індексів перевіряє test_list_c2a: там лінкується Folders/Utf8.)
+struct V6Disk {
+  Playlist pl;
+  int add(int parent, const char* name, int n) {
+    int f = pl.addFolder(parent < 0 ? Playlist::kNone : (uint16_t)parent, name, strlen(name));
+    TEST_ASSERT_TRUE(f >= 0);
+    for (int i = 0; i < n; i++) {
+      char t[8];
+      snprintf(t, sizeof t, "t%d", i);  // однакові імена файлів у різних папках
+      TEST_ASSERT_TRUE(pl.addTrack(t, strlen(t)));
+    }
+    return f;
+  }
+  V6Disk() {
+    pl.clear();
+    add(-1, "/", 0);
+    add(0, "Music", 0);
+    add(1, "Classic", 0);
+    add(2, "Bach", 3);
+    add(1, "Rock", 4);
+    add(1, "Dead", 0);
+    add(1, "New", 1);
+    add(0, "Other", 0);
+    add(7, "New", 2);
+  }
+};
+
+static void test_v6_nested_fnext_fprev_skip_empty_folders() {
+  V6Disk d;
+  TEST_ASSERT_EQUAL_UINT16(10, d.pl.tracks());
+  static const uint16_t kFirsts[4] = {0, 3, 7, 8};  // Bach, Rock, New, Other/New
+  uint16_t cur = 1;                                  // трек усередині Bach
+  uint16_t to = 99;
+  for (int i = 1; i <= 8; i++) {                     // FNEXT по колу двічі
+    TEST_ASSERT_TRUE(Scope::folderJump(d.pl, cur, true, to));
+    TEST_ASSERT_EQUAL_UINT16(kFirsts[i % 4], to);
+    cur = to;
+  }
+  cur = 8;
+  for (int i = 0; i < 8; i++) {                      // FPREV: від New (Other) назад по колу
+    TEST_ASSERT_TRUE(Scope::folderJump(d.pl, cur, false, to));
+    TEST_ASSERT_EQUAL_UINT16(kFirsts[(3 - 1 - i + 8) % 4], to);
+    cur = to;
+  }
+}
+
+static void test_v6_scope1_range_for_every_track_and_names() {
+  V6Disk d;
+  static const struct { uint16_t lo, cnt; const char* nm; } kExp[10] = {
+      {0, 3, "Bach"}, {0, 3, "Bach"}, {0, 3, "Bach"}, {3, 4, "Rock"}, {3, 4, "Rock"}, {3, 4, "Rock"}, {3, 4, "Rock"},
+      {7, 1, "New"}, {8, 2, "New"}, {8, 2, "New"}};
+  for (uint16_t t = 0; t < 10; t++) {
+    const Scope::Range r = Scope::range(d.pl, true, t);
+    TEST_ASSERT_EQUAL_UINT16(kExp[t].lo, r.lo);
+    TEST_ASSERT_EQUAL_UINT16(kExp[t].cnt, r.cnt);
+    char nm[16];
+    TEST_ASSERT_TRUE(d.pl.folderName(d.pl.folderOf(t), nm, sizeof nm));
+    TEST_ASSERT_EQUAL_STRING(kExp[t].nm, nm);
+    uint16_t n, total;
+    TEST_ASSERT_TRUE(Scope::trackPos(d.pl, true, t, n, total));
+    TEST_ASSERT_EQUAL_UINT16(t - kExp[t].lo + 1, n);
+    TEST_ASSERT_EQUAL_UINT16(kExp[t].cnt, total);
+    const Scope::Range all = Scope::range(d.pl, false, t);
+    TEST_ASSERT_EQUAL_UINT16(0, all.lo);
+    TEST_ASSERT_EQUAL_UINT16(10, all.cnt);
+  }
+}
+
+static void test_v6_playfile_path_roundtrip_and_same_names() {
+  V6Disk d;
+  char path[128];
+  for (uint16_t t = 0; t < 10; t++) {  // PLAYFILE n → trackPath; резюме NVS: шлях → індекс
+    TEST_ASSERT_TRUE(d.pl.trackPath(t, path, sizeof path));
+    TEST_ASSERT_EQUAL_UINT16(t, d.pl.indexOfPath(path));
+  }
+  TEST_ASSERT_TRUE(d.pl.trackPath(7, path, sizeof path));
+  TEST_ASSERT_EQUAL_STRING("/Music/New/t0.mp3", path);
+  TEST_ASSERT_TRUE(d.pl.trackPath(8, path, sizeof path));
+  TEST_ASSERT_EQUAL_STRING("/Other/New/t0.mp3", path);  // однакові імена папки й файлу в різних гілках
+  TEST_ASSERT_EQUAL_UINT16(Playlist::kNone, d.pl.indexOfPath("/New/t0.mp3"));
+  TEST_ASSERT_EQUAL_UINT16(Playlist::kNone, d.pl.indexOfPath("/Music/Classic/t0.mp3"));  // проміжна папка без власних треків
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_layout_contiguous);
@@ -436,5 +523,9 @@ int main(int, char**) {
   RUN_TEST(test_prev_history_back_across_folder_changes_set);
   RUN_TEST(test_attach_detach_reset_range);
   RUN_TEST(test_skip_stays_in_folder);
+  RUN_TEST(test_v6_nested_fnext_fprev_skip_empty_folders);
+  RUN_TEST(test_v6_scope1_range_for_every_track_and_names);
+  RUN_TEST(test_v6_playfile_path_roundtrip_and_same_names);
   return UNITY_END();
 }
+
