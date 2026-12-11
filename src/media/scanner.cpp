@@ -5,8 +5,8 @@
 #include <string.h>
 #include <strings.h>
 
-Scanner::Level Scanner::mkLevel(int h, uint16_t pathLen, uint16_t nameAt) const {
-  return Level{h, 0, Playlist::kNone, pathLen, nameAt};
+Scanner::Level Scanner::mkLevel(int h, uint16_t pathLen) const {
+  return Level{h, pathLen, 0};
 }
 
 void Scanner::start(IMedia& m, Playlist& pl) {
@@ -14,13 +14,14 @@ void Scanner::start(IMedia& m, Playlist& pl) {
   m_ = &m;
   pl_ = &pl;
   pl.clear();
+  tree_.begin(pl);
   stats_ = ScanStats{};
   t0_ = nowMs();
   depth_ = 0;
   pathLen_ = 0;
   path_[0] = 0;
   int h = m.openDir("/");
-  lv_[0] = mkLevel(h, 0, 0);
+  lv_[0] = mkLevel(h, 0);
   st_ = (h < 0) ? St::Failed : St::Running;
   if (h >= 0) HeapPhase::mark(HeapPhase::ScanRoot);  // M9b/B: початок каталогу
 }
@@ -40,6 +41,7 @@ void Scanner::abort() {
 
 void Scanner::finish() {
   closeAll();
+  tree_.finish();  // M12a: після переповнення відкинути хвіст зареєстрованих папок без треків (узгоджений префікс)
   stats_.wallMs = nowMs() - t0_;
   stats_.tracks = pl_->tracks();
   stats_.foldersTotal = pl_->folders();
@@ -69,28 +71,9 @@ Scanner::St Scanner::step(uint32_t budgetMs) {
 void Scanner::popLevel() {
   if (depth_ == 0) { st_ = St::Done; return; }
   depth_--;
+  tree_.leave();
   pathLen_ = lv_[depth_].pathLen;
   path_[pathLen_] = 0;
-}
-
-// Реєструє поточний каталог і всіх незареєстрованих предків (корінь = "/")
-bool Scanner::ensureFolders() {
-  for (int d = 0; d <= depth_; d++) {
-    Level& X = lv_[d];
-    if (X.folder != Playlist::kNone) continue;
-    uint16_t parent = d ? lv_[d - 1].folder : Playlist::kNone;
-    const char* nm = "/";
-    size_t len = 1;
-    if (d) {
-      nm = path_ + X.nameAt;
-      const char* sl = strchr(nm, '/');
-      len = sl ? (size_t)(sl - nm) : strlen(nm);
-    }
-    int f = pl_->addFolder(parent, nm, len);
-    if (f < 0) return false;
-    X.folder = (uint16_t)f;
-  }
-  return true;
 }
 
 // Зайти в підкаталог name (довжина n): глибина, довжина шляху, openDir. Правила й лічильники ті самі, що в другому проході.
@@ -111,7 +94,8 @@ bool Scanner::descend(const char* name, size_t n) {
     return false;
   }
   depth_++;
-  lv_[depth_] = mkLevel(h, pathLen_, (uint16_t)(parentLen + 1));
+  tree_.enter();
+  lv_[depth_] = mkLevel(h, pathLen_);
   HeapPhase::mark(HeapPhase::ScanDir);  // M9b/B: перехід у підпапку
   return true;
 }
@@ -148,7 +132,7 @@ void Scanner::advance() {
     size_t n = strlen(e_.name);
     if (n >= kHeapLfnMarkLen) HeapPhase::mark(HeapPhase::ScanLfn);  // M9b/B: довгий LFN (нечасто)
     if (n <= 4 || strcasecmp(e_.name + n - 4, ".mp3") != 0) return;
-    if (!ensureFolders() || !pl_->addTrack(e_.name, n - 4)) {
+    if (!tree_.addTrack(dirPath(), e_.name, n - 4)) {
       stats_.overflow = true;
       stats_.dropped++;
       st_ = St::Overflow;

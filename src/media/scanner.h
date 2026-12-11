@@ -4,6 +4,7 @@
 #include "config.h"
 #include "media/imedia.h"
 #include "media/playlist.h"
+#include "sources/folder_tree.h"
 
 struct ScanStats {
   uint32_t wallMs = 0, busyMs = 0;   // загальний час / час, витрачений у step()
@@ -23,6 +24,7 @@ struct ScanStats {
 // Обхід дерева порціями: step() робить роботу не довше budgetMs і повертає керування.
 // Порядок: файли каталогу (у порядку записів FAT) → підкаталоги (у порядку записів), глибина ≤ kScanMaxDepth.
 // Рівень 0 = корінь. Лише *.mp3 (регістр байдужий); імена на "." і hidden ігноруються.
+// M12a: таблицю папок (стек предків, відкладена реєстрація, глибина) веде FolderTree; Scanner лише повідомляє enter/leave/addTrack.
 class Scanner {
  public:
   enum class St : uint8_t { Idle, Running, Done, Overflow, Failed };
@@ -36,17 +38,15 @@ class Scanner {
  private:
   struct Level {
     int h;
-    uint8_t pass;       // 0 = файли, 1 = підкаталоги
-    uint16_t folder;    // індекс у Playlist або kNone (ще не зареєстрована)
     uint16_t pathLen;   // довжина path_ для цього каталогу
-    uint16_t nameAt;    // початок останньої компоненти в path_
+    uint8_t pass;       // 0 = файли, 1 = підкаталоги
   };
-  Level mkLevel(int h, uint16_t pathLen, uint16_t nameAt) const;
+  using Tree = FolderTree<Playlist, (kScanMaxDepth + 1 < 16 ? (unsigned)(kScanMaxDepth + 1) : 16u)>;
+  Level mkLevel(int h, uint16_t pathLen) const;
   void advance();
   void popLevel();
   void closeAll();
   void finish();
-  bool ensureFolders();
   bool descend(const char* name, size_t n);  // зайти в підкаталог name (перевірки глибини/довжини шляху, openDir)
   const char* dirPath() const { return pathLen_ ? path_ : "/"; }
 
@@ -58,6 +58,7 @@ class Scanner {
   int depth_ = 0;
   uint16_t pathLen_ = 0;
   Level lv_[kScanMaxDepth + 1];
+  Tree tree_;                        // M12a: стек предків і реєстрація папок
   char path_[kScanPathMax] = {0};
   MediaEntry e_;
 };

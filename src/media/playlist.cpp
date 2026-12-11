@@ -7,9 +7,15 @@ namespace {
 alignas(4) uint8_t s_arena[kPlaylistArenaBytes];
 static_assert(kPlaylistArenaBytes % 4 == 0 && kPlaylistArenaBytes <= 65535, "арена: кратна 4 і ≤ 65535");
 
+// parent: kNone для кореня; інакше молодші 12 біт — індекс батька, старші 4 — глибина (M12a). Запис лишається 8 Б.
 struct Rec {
   uint16_t parent, nameOff, first, count;
 };
+constexpr uint16_t kIdxMask = 0x0FFF;
+constexpr unsigned kDepthShift = 12;
+// Папка займає ≥ 8 Б запису + 1 Б NUL імені → індекс завжди < 0x0FFF, тож kNone (0xFFFF) не збігається з жодним упакованим parent
+static_assert(kPlaylistArenaBytes / 9 < kIdxMask, "індекс папки має вміщатися у 12 біт");
+static_assert(Playlist::kMaxDepth == 15, "глибина займає 4 біти");
 constexpr size_t kRec = sizeof(Rec);
 static_assert(kRec == 8, "Rec має бути 8 байт");
 
@@ -19,6 +25,9 @@ inline Rec getRec(int f) {
   return r;
 }
 inline void putRec(int f, const Rec& r) { memcpy(s_arena + kPlaylistArenaBytes - (size_t)(f + 1) * kRec, &r, kRec); }
+
+inline uint16_t parentOf(const Rec& r) { return r.parent == Playlist::kNone ? Playlist::kNone : (uint16_t)(r.parent & kIdxMask); }
+inline uint8_t depthOf(const Rec& r) { return r.parent == Playlist::kNone ? 0 : (uint8_t)(r.parent >> kDepthShift); }
 
 // Копіює рядок у out (з NUL); false, якщо не влізло
 bool copyStr(const char* s, char* out, size_t cap) {
@@ -44,12 +53,12 @@ bool dirMatches(int f, const char* dir, size_t len) {
   int cur = f;
   for (int guard = 0; guard < 16; guard++) {
     Rec r = getRec(cur);
-    if (r.parent == Playlist::kNone) return end == 0;  // корінь у шлях не входить
+    if (parentOf(r) == Playlist::kNone) return end == 0;  // корінь у шлях не входить
     const char* nm = (const char*)s_arena + r.nameOff;
     size_t l = strlen(nm);
     if (end < l + 1 || dir[end - 1 - l] != '/' || memcmp(dir + end - l, nm, l) != 0) return false;
     end -= l + 1;
-    cur = r.parent;
+    cur = parentOf(r);
   }
   return false;
 }
@@ -73,10 +82,16 @@ uint16_t* Playlist::permBuf() {
 }
 
 int Playlist::addFolder(uint16_t parent, const char* name, size_t len) {
-  if (nFolders_ >= kNone - 1 || freeBytes() < kRec + len + 1) return -1;
+  if (nFolders_ >= kIdxMask || freeBytes() < kRec + len + 1) return -1;
   memcpy(s_arena + pool_, name, len);
   s_arena[pool_ + len] = 0;
-  Rec r{parent, (uint16_t)pool_, nTracks_, 0};
+  uint16_t word = kNone;  // корінь
+  if (parent != kNone) {
+    const uint8_t pd = (parent < nFolders_) ? depthOf(getRec(parent)) : 0;  // недійсний батько (лише в тестах) = як від кореня
+    const unsigned d = pd < kMaxDepth ? pd + 1u : (unsigned)kMaxDepth;
+    word = (uint16_t)((parent & kIdxMask) | (d << kDepthShift));
+  }
+  Rec r{word, (uint16_t)pool_, nTracks_, 0};
   putRec(nFolders_, r);
   pool_ += len + 1;
   return nFolders_++;
@@ -107,6 +122,21 @@ int Playlist::folderOf(uint16_t t) const {
   return (t < (uint32_t)r.first + r.count) ? ans : -1;
 }
 
+uint8_t Playlist::folderDepth(int f) const { return (f >= 0 && f < nFolders_) ? depthOf(getRec(f)) : 0; }
+
+int Playlist::folderParent(int f) const {
+  if (f < 0 || f >= nFolders_) return -1;
+  const uint16_t p = parentOf(getRec(f));
+  return p == kNone ? -1 : (int)p;
+}
+
+void Playlist::trimEmptyTail() {
+  while (nFolders_ && getRec(nFolders_ - 1).count == 0) {
+    pool_ = getRec(nFolders_ - 1).nameOff;  // імʼя порожньої папки — останнє в пулі (її треків немає)
+    nFolders_--;
+  }
+}
+
 uint16_t Playlist::folderFirst(int f) const { return (f >= 0 && f < nFolders_) ? getRec(f).first : 0; }
 uint16_t Playlist::folderTracks(int f) const { return (f >= 0 && f < nFolders_) ? getRec(f).count : 0; }
 
@@ -121,10 +151,10 @@ bool Playlist::folderPath(int f, char* out, size_t cap) const {
   int n = 0;
   for (int cur = f; cur != kNone;) {
     Rec r = getRec(cur);
-    if (r.parent == kNone) break;  // корінь у шлях не входить
+    if (parentOf(r) == kNone) break;  // корінь у шлях не входить
     if (n >= 8) return false;
     part[n++] = (const char*)s_arena + r.nameOff;
-    cur = r.parent;
+    cur = parentOf(r);
   }
   size_t w = 0;
   if (n == 0) { out[0] = '/'; out[1] = 0; return true; }
