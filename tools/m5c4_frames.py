@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""M5c4/M5c4b/M6b/M6c/M7a/M7b/M11c2b: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=5) на залізі.
+"""M5c4/M5c4b/M6b/M6c/M7a/M7b/M11c2b/M12c: перевірка протоколу UART1 медіамодуля WROOM (контракт proto_ver=6) на залізі.
 
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля:
   адаптер TX -> GPIO32 (RX модуля), адаптер RX <- GPIO33 (TX модуля), спільна земля.
@@ -11,9 +11,9 @@ S3 має бути ВІДКЛЮЧЕНИЙ від GPIO32/33 (див. hwcheck_M5c4
 Код виходу 0 — немає FAIL; 1 — є FAIL; 2 — не вдалось відкрити порт / не зайшла передумова.
 Сценарії eq_lvl / eq_lvl_bad (M6b, M6c) працюють лише з LVL і лишають LVL 0 дБ; кадри EQ (видалено у v3) дають ERR,unknown_cmd,EQ.
 Застосовані значення LVL видно лише в UART0 (DBG,lvl).
-M11f (v5): READY,1.1.1,5; HELLO,1/2/3/4 — чужі версії (лише READY), HELLO,5 — READY + повний стан із LISTID (при src=off LISTID,0,0,0,0).
-Сценарій not_implemented тепер перевіряє v5: LIST/FLIST/PLAYFILE більше не not_implemented (src=off → bad_state, синтаксис → bad_arg); невідома команда → unknown_cmd.
-M9: READY має нести fw=1.1.1 (FW_VERSION нижче, прапор --fw), інакше sc_hello і sc_hello_wrong_ver дають FAIL.
+M12c (v6): READY,1.2.0,6; HELLO,1/2/3/4/5 — чужі версії (лише READY), HELLO,6 — READY + повний стан із LISTID (при src=off LISTID,0,0,0,0).
+Сценарій not_implemented перевіряє v5/v6 (арність і стани LIST/FLIST/PLAYFILE без змін у v6): LIST/FLIST/PLAYFILE більше не not_implemented (src=off → bad_state, синтаксис → bad_arg); невідома команда → unknown_cmd.
+M9: READY має нести fw=1.2.0 (FW_VERSION нижче, прапор --fw), інакше sc_hello і sc_hello_wrong_ver дають FAIL.
 M7a (v4): HELLO,1/2/3 — чужі версії (лише READY,<fw>,<proto>). Сценарії bt_pair_state, bt_forget, bt_pair перевіряють BTPAIR/BTFORGET
 і події BT,pairing, / BT,disconnected, БЕЗ телефона (телефон поблизу, що вже підключений або парується, їх зіпсує: вимкніть BT на телефоні).
 Вони стирають збережений телефон модуля (BTFORGET) і лишають модуль у SRC,off.
@@ -36,8 +36,8 @@ except ImportError:  # пояснення замість traceback
     serial = None
 
 MAX_FRAME = 255
-FW_VERSION = "1.1.1"  # M11f: 1.1.0 → 1.1.1; M11c2b: 1.0.0 → 1.1.0; M9: очікувана версія прошивки в READY,<fw>,<proto> (перевизначається --fw)
-PROTO_VER = 5  # M11c2b: v4 → v5 (LIST, FLIST, PLAYFILE, LISTID у повному стані); M7b: SCOPE, AUTOSTART (ще v4); M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
+FW_VERSION = "1.2.0"  # M12b: 1.1.1 → 1.2.0; M11f: 1.1.0 → 1.1.1; M11c2b: 1.0.0 → 1.1.0; M9: очікувана версія прошивки в READY,<fw>,<proto> (перевизначається --fw)
+PROTO_VER = 6  # M12b: v5 → v6 (запис FLIST = 4 поля із depth); M11c2b: v4 → v5 (LIST, FLIST, PLAYFILE, LISTID у повному стані); M7b: SCOPE, AUTOSTART (ще v4); M7a: v3 → v4 (BTPAIR, BTFORGET, BT,pairing,); M6c: v2 → v3 (видалено EQ); M6b: v1 → v2 (додано EQ, LVL)
 
 
 # ---------------------------------------------------------------- кадри
@@ -410,9 +410,9 @@ def sc_hello(ctx):
 
 
 def sc_hello_wrong_ver(ctx):
-    """HELLO,1..4 (чужа proto_ver; v4 застаріла після M11c2b) → лише READY,<fw>,5: без STATE/MEDIA/BT і без ERR (Q2); HELLO,abc / HELLO, → bad_arg."""
+    """HELLO,1..5 (чужа proto_ver; v5 застаріла після M12b) → лише READY,<fw>,6: без STATE/MEDIA/BT і без ERR (Q2); HELLO,abc / HELLO, → bad_arg."""
     fw = None
-    for ver in (1, 2, 3, 4):
+    for ver in (1, 2, 3, 4, 5):
         fr = cmd(ctx, "HELLO,%d" % ver)
         ok, d = expect(fr, [("READY", [None, str(PROTO_VER)])])
         if not ok:
@@ -426,7 +426,7 @@ def sc_hello_wrong_ver(ctx):
         ok2, d2 = expect(cmd(ctx, body), [("ERR", ["bad_arg", "HELLO"])])
         if not ok2:
             return FAIL, "%s: %s" % (body, d2)
-    return PASS, "HELLO,1..4 → лише READY(fw=%s,proto=%d); HELLO,abc і HELLO, → ERR,bad_arg,HELLO" % (fw, PROTO_VER)
+    return PASS, "HELLO,1..5 → лише READY(fw=%s,proto=%d); HELLO,abc і HELLO, → ERR,bad_arg,HELLO" % (fw, PROTO_VER)
 
 
 def sc_get(ctx):
@@ -991,7 +991,7 @@ SCENARIOS = [
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="M5c4/M7b: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=5")
+    ap = argparse.ArgumentParser(description="M5c4/M7b: перевірка UART-протоколу модуля (UART1, 921600 8N1), proto_ver=6")
     ap.add_argument("port", nargs="?", help="COM-порт USB-UART адаптера, напр. COM7")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--fw", default=FW_VERSION, help="очікувана версія прошивки в READY (за замовч. %s)" % FW_VERSION)
@@ -1058,5 +1058,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

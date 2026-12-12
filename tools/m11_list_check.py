@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""M11d: перевірка списку файлів (LIST / FLIST / LISTID / PLAYFILE, proto_ver=5) на залізі по UART1.
+"""M11d/M12c: перевірка списку файлів і дерева папок (LIST / FLIST / LISTID / PLAYFILE, proto_ver=6) на залізі по UART1.
 
 Підключення (як у m5c4_frames.py): USB-UART адаптер (3,3 В): адаптер TX -> GPIO32 (RX модуля), адаптер RX <- GPIO33 (TX модуля),
 спільна земля, 921600 8N1. S3 має бути ВІДКЛЮЧЕНИЙ від GPIO32/33. Збірка esp32dev_usb, у гнізді SD є картка з mp3 (--src sd)
 або флешка з mp3 (--src usb). Телефон підключений і грає (це нормальний режим), більше нічого.
 
 Запуск:
-  python tools/m11_list_check.py COMx --src sd|usb [--samples 12] [--seed 1] [--no-play] [--fw 1.1.1] [--baud 921600] [--list-timeout 60]
-  python tools/m11_list_check.py --selftest          (імітований модуль у самому скрипті, без порту й заліза)
+  python tools/m11_list_check.py COMx --src sd|usb [--samples 12] [--seed 1] [--no-play] [--fw 1.2.0] [--baud 921600] [--list-timeout 60]
+  python tools/m11_list_check.py [COMx] --selftest   (без заліза: парсер і перевірки дерева на реальних і зіпсованих кадрах + імітований модуль)
 
 Що робить: SRC,off -> SRC,<src> -> чекає LISTID != 0 (поки йде HB; фіксованого короткого таймера немає, мʼякий ліміт --list-timeout, 60 с)
--> HELLO,5 -> LIST,<перший>,32 сторінками (один запит у польоті, таймаут 500 мс, до 2 повторів) -> FLIST,<перший>,8 сторінками
--> PLAYFILE,<n>,<id> для вибірки (перший і останній трек кожної папки + випадкові) -> перевірки помилок -> SRC,off.
+-> HELLO,6 (READY,<fw>,6 першим кадром + повний стан) -> HELLO,5 (чужа версія: лише READY,<fw>,6, без стану й ERR)
+-> LIST,<перший>,32 сторінками (один запит у польоті, таймаут 500 мс, до 2 повторів) -> FLIST,<перший>,8 сторінками
+-> перевірки FLIST і дерева -> PLAYFILE,<n>,<id> для вибірки (перший і останній трек кожної папки з треками + випадкові)
+-> перевірки помилок -> SRC,off.
+Запис FLIST у v6 = 4 поля: <глибина>,<трек>,<кількість>,<імʼя>; нумерація записів і треків з 1; pre-order; корінь «/» (depth 0) першим;
+проміжна папка має count=0. Перевірки дерева: (а) перший запис depth=0; (б) depth[i] <= depth[i-1]+1; (в) запис із count=0 має
+наступний запис глибшим; (г) останній запис має count>0; (д) відновлене дерево друкується відступами (у лозі й у підсумку) з n і count;
+(е) однакові імена в різних гілках розрізняються шляхом (інфо). Поле depth допускає до 15, поточний скан дає до 5 (kScanMaxDepth).
+LISTID.обрізано=1 (арена списку заповнена) — INFO, не FAIL.
 Кадри LIST/FLIST розбираються власним розбором (у Python немає ліміту kMaxArgs=8), екранування за розд. 2 контракту.
 Сума XOR, збирання кадрів і приймач беруться з m5c4_frames.py (make_frame, Rx, collect), не дублюються.
-Підсумок: таблиця «перевірка -> значення -> поріг -> PASS/FAIL/INFO/SKIP». Код виходу: 0 — усі ОБОВʼЯЗКОВІ рядки PASS;
+Підсумок: таблиця «перевірка -> значення -> поріг -> PASS/FAIL/INFO/SKIP» і дерево папок. Код виходу: 0 — усі ОБОВʼЯЗКОВІ рядки PASS;
 1 — є FAIL або обовʼязковий рядок не PASS (SKIP); 2 — немає порту/pyserial/HB. Лог кожного запуску: logs/m11_list_<час>.log.
+--selftest: код 0 — усі випадки дали очікуваний результат (хороші кадри PASS, кожен поганий — саме свій FAIL).
 Увага: PLAYFILE пише резюме в NVS модуля (шлях треку), як будь-який старт треку; SCOPE/SHUF/REP/AUTOSTART скрипт не змінює.
 """
 import argparse
@@ -41,14 +49,20 @@ REQ_RETRIES = 2         # повторів (контракт: до 2)
 TRACK_NAME_MAX = 96     # байтів імені треку (до екранування)
 FOLDER_NAME_MAX = 48    # байтів імені папки
 HB_GAP = 3.0            # розрив HB, який фіксуємо як INFO «лінк», с
+PROTO = 6               # proto_ver, яку перевіряє скрипт (контракт v6)
+OLD_PROTO = 5           # HELLO з чужою (попередньою) версією: лише READY
+DEPTH_FIELD_MAX = 15    # поле depth у FLIST (контракт: глибші затискаються до 15)
+DEPTH_SCAN_MAX = 5      # kScanMaxDepth: глибше поточний скан не дає (інфо)
+FLIST_FIELDS = 4        # полів на запис FLIST (v6: depth, трек, кількість, імʼя)
 
 # ---------------------------------------------------------------- назви рядків таблиці (порядок = порядок виводу)
 R_HB = "лінк: HB отримано"
 R_READY = "SRC -> LISTID != 0 у межах ліміту"
 R_ORDER = "LISTID перед першим TRACK"
-R_H1 = "HELLO,5 -> READY,<fw>,5 першим кадром"
-R_H2 = "HELLO,5: повний стан, порядок із LISTID"
+R_H1 = "HELLO,6 -> READY,<fw>,6 першим кадром"
+R_H2 = "HELLO,6: повний стан, порядок із LISTID"
 R_H3 = "LISTID у HELLO = LISTID зі скану"
+R_H4 = "HELLO,5 -> лише READY,<fw>,6"
 R_L_PAGES = "LIST: усі сторінки отримано й розібрано"
 R_L_HOLE = "LIST: номери без дірок"
 R_L_DUP = "LIST: номери без дублів"
@@ -58,9 +72,13 @@ R_L_ID = "LIST: id сторінок = LISTID"
 R_F_PAGES = "FLIST: усі сторінки отримано й розібрано"
 R_F_RANGE = "FLIST: діапазони суцільні, перша з 1"
 R_F_SUM = "FLIST: Σ кількостей = треків"
-R_F_COUNT = "FLIST: число папок = LISTID.папок"
+R_F_COUNT = "FLIST: число записів = LISTID.папок"
 R_F_NAMES = "FLIST: імена <=48 Б, UTF-8"
 R_F_ID = "FLIST: id сторінок = LISTID"
+R_T_ROOT = "дерево: перший запис depth = 0"
+R_T_PRE = "дерево: pre-order (depth <= попередній+1)"
+R_T_MID = "дерево: count=0 -> далі глибший запис"
+R_T_LAST = "дерево: останній запис count > 0"
 R_P_TRACK = "PLAYFILE: TRACK = n за SCOPE"
 R_P_FOLDER = "PLAYFILE: FOLDER = рядок FLIST"
 R_P_REPEAT = "PLAYFILE: той самий n без TRACK/FOLDER/META"
@@ -74,13 +92,15 @@ R_I_RETRY = "повтори запитів / втрачені сторінки"
 R_I_START = "затримка старту PLAYFILE (до TRACK) p50/p95"
 R_I_SCAN = "скан: STATE,<src>,scan / LISTID після SRC"
 R_I_TRUNC = "LISTID.обрізано"
+R_I_TREE = "дерево: записів / макс. depth"
+R_I_DUP = "дерево: однакові імена в різних гілках"
 R_I_STABLE = "LISTID протягом прогону"
 R_I_HB = "лінк: розриви HB > 3 с"
-R_ORDER_ALL = [R_HB, R_READY, R_ORDER, R_H1, R_H2, R_H3, R_L_PAGES, R_L_HOLE, R_L_DUP, R_L_SUM, R_L_NAMES, R_L_ID,
-               R_F_PAGES, R_F_RANGE, R_F_SUM, R_F_COUNT, R_F_NAMES, R_F_ID, R_P_TRACK, R_P_FOLDER, R_P_REPEAT,
-               R_E_LIST, R_E_PF0, R_E_STALE, R_XOR, R_I_TIME, R_I_LAT, R_I_RETRY, R_I_START, R_I_SCAN, R_I_TRUNC,
-               R_I_STABLE, R_I_HB]
-INFO_ROWS = {R_I_TIME, R_I_LAT, R_I_RETRY, R_I_START, R_I_SCAN, R_I_TRUNC, R_I_STABLE, R_I_HB}
+R_ORDER_ALL = [R_HB, R_READY, R_ORDER, R_H1, R_H2, R_H3, R_H4, R_L_PAGES, R_L_HOLE, R_L_DUP, R_L_SUM, R_L_NAMES, R_L_ID,
+               R_F_PAGES, R_F_RANGE, R_F_SUM, R_F_COUNT, R_F_NAMES, R_F_ID, R_T_ROOT, R_T_PRE, R_T_MID, R_T_LAST,
+               R_P_TRACK, R_P_FOLDER, R_P_REPEAT, R_E_LIST, R_E_PF0, R_E_STALE, R_XOR, R_I_TIME, R_I_LAT, R_I_RETRY,
+               R_I_START, R_I_SCAN, R_I_TRUNC, R_I_TREE, R_I_DUP, R_I_STABLE, R_I_HB]
+INFO_ROWS = {R_I_TIME, R_I_LAT, R_I_RETRY, R_I_START, R_I_SCAN, R_I_TRUNC, R_I_TREE, R_I_DUP, R_I_STABLE, R_I_HB}
 PLAY_ROWS = {R_P_TRACK, R_P_FOLDER, R_P_REPEAT, R_E_PF0, R_E_STALE}  # потребують PLAYFILE: при --no-play = SKIP
 
 
@@ -117,6 +137,7 @@ class Table:
         self.rows = []
         self.out = out
         self.no_play = no_play
+        self.tree = []  # рядки відновленого дерева папок (друкуються в підсумку)
 
     def add(self, name, value, thr, status):
         mand = name not in INFO_ROWS and not (self.no_play and name in PLAY_ROWS)
@@ -149,6 +170,11 @@ class Table:
         for r in rows:
             v = r["value"] if len(r["value"]) <= 44 else r["value"][:41] + "..."
             out.append("%-4s | %-*s | %-44s | %s" % (r["status"], w, r["name"], v, r["thr"]))
+        if self.tree:
+            out.append("")
+            out.append("Дерево папок (відновлено з FLIST; n = номер запису з 1, count = власних треків):")
+            out += ["  " + ln for ln in self.tree]
+            out.append("")
         n = {k: sum(1 for r in rows if r["status"] == k) for k in (PASS, FAIL, SKIP, INFO)}
         out.append("-" * (w + 70))
         out.append("PASS %d | FAIL %d | SKIP %d | INFO %d  ->  %s" % (
@@ -241,7 +267,7 @@ def parse_list(fr):
 
 
 def parse_flist(fr):
-    """FLIST,<id>,<перший>,<n>,<трек1>,<кількість1>,<імʼя1>,… -> dict(…, items=[(трек, кількість, імʼя bytes)])."""
+    """FLIST,<id>,<перший>,<n>,<глибина1>,<трек1>,<кількість1>,<імʼя1>,… (v6) -> dict(…, items=[(глибина, трек, кількість, імʼя bytes)])."""
     _, p = fields(fr)
     d = dict(id=None, first=None, n=None, items=[], issues=[], err=None)
     if len(p) < 3:
@@ -254,16 +280,21 @@ def parse_flist(fr):
     if d["n"] < 1:
         d["err"] = "n = 0"
         return d
-    if len(p) - 3 != 3 * d["n"]:
-        d["err"] = "n = %d, а полів у кадрі %d (мало бути %d)" % (d["n"], len(p) - 3, 3 * d["n"])
+    if len(p) - 3 != FLIST_FIELDS * d["n"]:
+        d["err"] = "n = %d, а полів у кадрі %d (мало бути %d: у v6 запис = %d поля)" % (
+            d["n"], len(p) - 3, FLIST_FIELDS * d["n"], FLIST_FIELDS)
         return d
     for i in range(d["n"]):
-        t, c = num(p[3 + 3 * i]), num(p[4 + 3 * i])
-        if t is None or c is None:
-            d["err"] = "запис %d: трек/кількість не числа" % (d["first"] + i)
+        k = 3 + FLIST_FIELDS * i
+        dp, t, c = num(p[k]), num(p[k + 1]), num(p[k + 2])
+        if dp is None or t is None or c is None:
+            d["err"] = "запис %d: глибина/трек/кількість не числа" % (d["first"] + i)
             return d
-        b, prob = name_issues(p[5 + 3 * i], FOLDER_NAME_MAX)
-        d["items"].append((t, c, b))
+        if dp > DEPTH_FIELD_MAX:
+            d["err"] = "запис %d: глибина %d > %d" % (d["first"] + i, dp, DEPTH_FIELD_MAX)
+            return d
+        b, prob = name_issues(p[k + 3], FOLDER_NAME_MAX)
+        d["items"].append((dp, t, c, b))
         d["issues"] += [(d["first"] + i, x) for x in prob]
     return d
 
@@ -400,15 +431,15 @@ def check_order(link, res):
 
 
 def check_hello(link, a, listid, tbl):
-    """HELLO,5 при активному джерелі: READY першим, порядок повного стану з LISTID, LISTID = зі скану. -> SCOPE (str) або None."""
-    fr = M.cmd(link.ctx, "HELLO,5", first_wait=2.0, quiet=0.6 * link.k, max_wait=6.0)
+    """HELLO,6 при активному джерелі: READY першим, порядок повного стану з LISTID, LISTID = зі скану. -> SCOPE (str) або None."""
+    fr = M.cmd(link.ctx, "HELLO,%d" % PROTO, first_wait=2.0, quiet=0.6 * link.k, max_wait=6.0)
     link.drain_log()
     if not fr:
-        tbl.add(R_H1, "відповіді немає", "READY,%s,5" % a.fw, FAIL)
+        tbl.add(R_H1, "відповіді немає", "READY,%s,%d" % (a.fw, PROTO), FAIL)
         return None
     r = fr[0]
-    ok = r.name == "READY" and len(r.args) == 2 and r.args[0] == a.fw and r.args[1] == "5"
-    tbl.add(R_H1, "перший кадр: %s" % r.text(), "READY,%s,5" % a.fw, PASS if ok else FAIL)
+    ok = r.name == "READY" and len(r.args) == 2 and r.args[0] == a.fw and r.args[1] == str(PROTO)
+    tbl.add(R_H1, "перший кадр: %s" % r.text(), "READY,%s,%d" % (a.fw, PROTO), PASS if ok else FAIL)
     order = []
     for f in fr[1:]:
         if f.name not in order:
@@ -426,6 +457,16 @@ def check_hello(link, a, listid, tbl):
         "id=%d,%d,%d,%d" % (listid["id"], listid["tracks"], listid["folders"], listid["trunc"])), "збігаються", PASS if ok3 else FAIL)
     sc = next((f.args[0] for f in fr if f.name == "SCOPE" and f.args), None)
     return sc
+
+
+def check_hello_old(link, a, tbl):
+    """HELLO,5 (чужа версія v6): лише READY,<fw>,6 — без стану й без ERR. TIME від поточного треку ігноруємо."""
+    link.quiet(0.4, 3.0)
+    fr = M.cmd(link.ctx, "HELLO,%d" % OLD_PROTO, first_wait=2.0, quiet=0.6 * link.k, max_wait=4.0)
+    link.drain_log()
+    fr = [f for f in fr if f.name != "TIME"]
+    ok = len(fr) == 1 and fr[0].name == "READY" and fr[0].args == [a.fw, str(PROTO)]
+    tbl.add(R_H4, "кадри: %s" % M.fmt(fr), "лише READY,%s,%d" % (a.fw, PROTO), PASS if ok else FAIL)
 
 
 def load_list(link, lid, total, tbl):
@@ -491,8 +532,88 @@ def load_list(link, lid, total, tbl):
     return tr, S
 
 
+def tree_paths(it):
+    """Шлях кожного запису за depth (pre-order): '/', '/Музика', '/Музика/Класика', … Стрибок depth не ламає розбір (стек добивається '?')."""
+    stack, out = [], []
+    for d, _t, _c, b in it:
+        nm = b.decode("utf-8", "replace")
+        stack = stack[:d]
+        while len(stack) < d:
+            stack.append("?")
+        stack.append(nm)
+        out.append("/" + "/".join(stack[1:]) if d > 0 else "/")
+    return out
+
+
+def tree_lines(it):
+    """Дерево відступами: імʼя  [n=<номер запису з 1>, count=<власних треків>(, треки a–b)]."""
+    out = []
+    for i, (d, t, c, b) in enumerate(it, 1):
+        nm = b.decode("utf-8", "replace")
+        out.append("%s%s  [n=%d, count=%d%s]" % ("  " * d, nm, i, c, (", треки %d–%d" % (t, t + c - 1)) if c else ""))
+    return out
+
+
+def flist_checks(tbl, it, total, nfold):
+    """Рядки R_F_RANGE/SUM/COUNT і R_T_*, R_I_TREE/DUP за записами it=[(depth, трек, кількість, імʼя)]. Чиста логіка (її ганяє --selftest)."""
+    nm = lambda i: it[i][3].decode("utf-8", "replace")  # noqa: E731
+    probs = []
+    if not it:
+        probs.append("записів немає")
+    else:
+        if it[0][1] != 1:
+            probs.append("перша починається з %d, а не з 1" % it[0][1])
+        for i in range(1, len(it)):
+            want = it[i - 1][1] + it[i - 1][2]
+            if it[i][1] != want:
+                probs.append("запис %d: початок %d, очікувався %d (%s)" % (i + 1, it[i][1], want, "перекриття" if it[i][1] < want else "дірка"))
+    tbl.add(R_F_RANGE, "порушень: %d%s" % (len(probs), (" (%s)" % probs[0]) if probs else ""), "0", PASS if not probs else FAIL)
+    sm = sum(c for _, _, c, _ in it)
+    tbl.add(R_F_SUM, "Σ = %d, треків = %d" % (sm, total), "Σ = %d" % total, PASS if sm == total else FAIL)
+    tbl.add(R_F_COUNT, "записів %d, LISTID.папок = %d" % (len(it), nfold), "= %d" % nfold, PASS if len(it) == nfold else FAIL)
+    # (а) корінь
+    if not it:
+        tbl.add(R_T_ROOT, "записів немає", "depth = 0", FAIL)
+    else:
+        tbl.add(R_T_ROOT, "перший запис: depth=%d, «%s»" % (it[0][0], nm(0)), "depth = 0", PASS if it[0][0] == 0 else FAIL)
+    # (б) pre-order
+    pre = ["запис %d «%s»: depth %d після %d" % (i + 1, nm(i), it[i][0], it[i - 1][0]) for i in range(1, len(it)) if it[i][0] > it[i - 1][0] + 1]
+    tbl.add(R_T_PRE, "порушень: %d%s" % (len(pre), (" (%s)" % pre[0]) if pre else ""), "0", PASS if it and not pre else FAIL)
+    # (в) проміжна папка (count=0) не порожня гілка: наступний запис глибший (останній запис — окремо, (г))
+    mids = [i for i in range(len(it) - 1) if it[i][2] == 0]
+    mid_bad = ["запис %d «%s» (count=0): наступний depth %d не глибший за %d" % (i + 1, nm(i), it[i + 1][0], it[i][0])
+               for i in mids if it[i + 1][0] <= it[i][0]]
+    tbl.add(R_T_MID, "проміжних %d, порушень: %d%s" % (len(mids), len(mid_bad), (" (%s)" % mid_bad[0]) if mid_bad else ""), "0",
+            PASS if it and not mid_bad else FAIL)
+    # (г) останній запис має треки
+    if not it:
+        tbl.add(R_T_LAST, "записів немає", "count > 0", FAIL)
+    else:
+        tbl.add(R_T_LAST, "запис %d «%s»: count=%d" % (len(it), nm(len(it) - 1), it[-1][2]), "count > 0", PASS if it[-1][2] > 0 else FAIL)
+    # інфо: глибина, дублікати імен у різних гілках
+    mx = max((d for d, _, _, _ in it), default=0)
+    tbl.add(R_I_TREE, "%d записів, макс. depth %d%s" % (len(it), mx, (" (> %d: поточний скан такого не дає)" % DEPTH_SCAN_MAX) if mx > DEPTH_SCAN_MAX else ""),
+            "інфо (скан ≤ %d, поле ≤ %d)" % (DEPTH_SCAN_MAX, DEPTH_FIELD_MAX), INFO)
+    paths = tree_paths(it)
+    groups = {}
+    for i in range(1, len(it)):
+        groups.setdefault(it[i][3], []).append(paths[i])
+    dups = {k: v for k, v in groups.items() if len(v) > 1}
+    if dups:
+        txt = "; ".join("«%s» ×%d: %s" % (k.decode("utf-8", "replace"), len(v), ", ".join(v)) for k, v in dups.items())
+        same = len(paths) != len(set(paths))
+        tbl.add(R_I_DUP, txt + (" (!) однакові повні шляхи" if same else ""), "інфо: розрізняються шляхом", INFO)
+    else:
+        tbl.add(R_I_DUP, "немає", "інфо", INFO)
+    tbl.tree = tree_lines(it)
+    if hasattr(tbl.out, "log"):
+        tbl.out.log("Дерево папок (відновлено з FLIST):")
+        for ln in tbl.tree:
+            tbl.out.log("  " + ln)
+
+
 def load_flist(link, lid, total, nfold, tbl):
-    """FLIST сторінками; рядки R_F_*. -> (folders[(трек, кількість, імʼя)], статистика)."""
+    """FLIST сторінками; рядки R_F_*, R_T_*. -> (folders[(трек, кількість, імʼя)], статистика; S['items'] — записи з depth)."""
     S = dict(items=[], starts=set(), pages=0, lost=0, retries=0, lat=[], shape=None, errtxt=None, idbad=[], names=[], late=0)
     nxt = 1
     guard = 0
@@ -528,28 +649,12 @@ def load_flist(link, lid, total, nfold, tbl):
     if S["shape"] or S["errtxt"]:
         detail += "; " + (S["shape"] or S["errtxt"])
     tbl.add(R_F_PAGES, detail, "0 втрат, кадри коректні", PASS if ok_pages else FAIL)
-    probs = []
-    if not it:
-        probs.append("записів немає")
-    else:
-        if it[0][0] != 1:
-            probs.append("перша починається з %d, а не з 1" % it[0][0])
-        for i in range(1, len(it)):
-            want = it[i - 1][0] + it[i - 1][1]
-            if it[i][0] != want:
-                probs.append("папка %d: початок %d, очікувався %d (%s)" % (i + 1, it[i][0], want, "перекриття" if it[i][0] < want else "дірка"))
-        for i, (t, c, _) in enumerate(it):
-            if c < 1:
-                probs.append("папка %d: кількість %d < 1" % (i + 1, c))
-    tbl.add(R_F_RANGE, "порушень: %d%s" % (len(probs), (" (%s)" % probs[0]) if probs else ""), "0", PASS if not probs else FAIL)
-    sm = sum(c for _, c, _ in it)
-    tbl.add(R_F_SUM, "Σ = %d, треків = %d" % (sm, total), "Σ = %d" % total, PASS if sm == total else FAIL)
-    tbl.add(R_F_COUNT, "записів %d, LISTID.папок = %d" % (len(it), nfold), "= %d" % nfold, PASS if len(it) == nfold else FAIL)
-    tbl.add(R_F_NAMES, "порушень: %d%s" % (len(S["names"]), (" (папка %d: %s)" % S["names"][0]) if S["names"] else ""), "0",
+    tbl.add(R_F_NAMES, "порушень: %d%s" % (len(S["names"]), (" (запис %d: %s)" % S["names"][0]) if S["names"] else ""), "0",
             PASS if not S["names"] else FAIL)
     tbl.add(R_F_ID, "чужих id: %d%s" % (len(S["idbad"]), (" (%s)" % S["idbad"][0]) if S["idbad"] else ""), "0 (= %d)" % lid,
             PASS if not S["idbad"] else FAIL)
-    folders = [(t, c, b) for t, c, b in it]
+    flist_checks(tbl, it, total, nfold)
+    folders = [(t, c, b) for _d, t, c, b in it]
     return folders, S
 
 
@@ -561,11 +666,12 @@ def folder_of(folders, n):
 
 
 def pick_samples(folders, total, k, seed):
-    """Перший і останній трек кожної папки + k випадкових (seed); порядок перемішано (стрибки між папками), без повторів."""
+    """Перший і останній трек кожної папки з треками + k випадкових (seed); порядок перемішано (стрибки між папками), без повторів."""
     rnd = random.Random(seed)
     s = []
     for t, c, _ in folders:
-        s += [t, t + c - 1]
+        if c > 0:  # проміжні папки (count=0) власних треків не мають
+            s += [t, t + c - 1]
     s += rnd.sample(range(1, total + 1), min(k, total))
     seen, out = set(), []
     for n in s:
@@ -706,7 +812,7 @@ def run_suite(link, a, tbl, out):
     tbl.add(R_I_SCAN, "STATE,%s,scan через %s; LISTID через %.1f с" % (a.src, "-" if res["t_scan"] is None else "%.2f с" % res["t_scan"], res["t_list"]), "інфо", INFO)
     ok, d = check_order(link, res)
     tbl.add(R_ORDER, d, "LISTID раніше TRACK", PASS if ok else FAIL)
-    tbl.add(R_I_TRUNC, "%d%s" % (li["trunc"], " (скан зупинено too_many_files: список — префікс)" if li["trunc"] else ""), "інфо", INFO)
+    tbl.add(R_I_TRUNC, "%d%s" % (li["trunc"], " (арена заповнена, too_many_files: список — префікс; на великій флешці норма)" if li["trunc"] else ""), "інфо", INFO)
     if li["tracks"] < 1 or li["folders"] < 1:
         tbl.add(R_L_PAGES, "LISTID: треків=%d, папок=%d" % (li["tracks"], li["folders"]), "треків ≥ 1, папок ≥ 1", FAIL)
         return 1
@@ -714,6 +820,7 @@ def run_suite(link, a, tbl, out):
     if scope is None:
         scope = "0"
         out("  SCOPE із повного стану не видно, вважаю 0")
+    check_hello_old(link, a, tbl)
     link.quiet()
     # завантаження списку
     t_load0 = time.monotonic()
@@ -841,11 +948,13 @@ def esc(b):
 
 
 def make_dataset():
-    """1235 треків, 9 папок (Σ = 12+40+120+160+200+250+150+200+103), кирилиця, коми, %, імʼя на межі 96 Б."""
-    counts = [12, 40, 120, 160, 200, 250, 150, 200, 103]
-    fnames = ["/", "Rock", "Привіт", "Jazz, Blues", "100% Hits", "Фольк", "Ambient", "Metal", "Pop"]
+    """1235 треків, 15 записів FLIST (дерево до depth 5), Σ = 12+40+120+160+200+250+150+200+103; кирилиця, коми, %, імʼя на межі 96 Б.
+    Записи (depth, перший трек, count, імʼя) у pre-order; проміжні папки мають count=0; імʼя «Rock» повторюється в різних гілках."""
+    spec = [(0, 12, "/"), (1, 0, "Музика"), (2, 40, "Rock"), (2, 0, "Класика"), (3, 120, "Бах"), (3, 160, "Jazz, Blues"),
+            (1, 200, "100% Hits"), (1, 0, "Інше"), (2, 250, "Фольк"), (2, 150, "Rock"), (2, 0, "A"), (3, 0, "B"), (4, 0, "C"),
+            (5, 200, "Metal"), (1, 103, "Pop")]
     names = []
-    for i in range(1, sum(counts) + 1):
+    for i in range(1, sum(c for _, c, _ in spec) + 1):
         if i == 7:
             n = "Я" * 48                      # рівно 96 Б (2 Б на літеру)
         elif i == 99:
@@ -860,19 +969,19 @@ def make_dataset():
             n = ("Трек %04d" % i) if i % 2 else ("Track %04d" % i)
         names.append(n.encode("utf-8"))
     folders, t = [], 1
-    for c, fn in zip(counts, fnames):
-        folders.append((t, c, fn.encode("utf-8")))
+    for d, c, fn in spec:
+        folders.append((d, t, c, fn.encode("utf-8")))
         t += c
     return names, folders
 
 
 class FakeModule(threading.Thread):
-    """Імітує модуль за контрактом v5 (LIST, FLIST, LISTID, PLAYFILE, HELLO/GET, SRC). fault — навмисний збій:
-    hole | dup | sum | xor | foreign_id (рівно п'ять збоїв із завдання M11d)."""
+    """Імітує модуль за контрактом v6 (LIST, FLIST з depth, LISTID, PLAYFILE, HELLO/GET, SRC). fault — навмисний збій:
+    hole | dup | sum | xor | foreign_id (M11d) і depth_jump | empty_branch | root_depth | last_zero | hello5_full (M12c)."""
 
-    def __init__(self, ser, fault=None, scope="0", hb=0.25, scan_delay=0.4, fw=M.FW_VERSION):
+    def __init__(self, ser, fault=None, scope="0", hb=0.25, scan_delay=0.4, fw=M.FW_VERSION, trunc=0):
         super().__init__(daemon=True)
-        self.ser, self.fault, self.scope, self.hb, self.scan_delay, self.fw = ser, fault, scope, hb, scan_delay, fw
+        self.ser, self.fault, self.scope, self.hb, self.scan_delay, self.fw, self.trunc = ser, fault, scope, hb, scan_delay, fw, trunc
         self.names, self.folders = make_dataset()
         self.total = len(self.names)
         self.src, self.state, self.lid, self.next_id, self.cur = "off", "idle", 0, 41, 0
@@ -888,8 +997,28 @@ class FakeModule(threading.Thread):
     def emit_bad_xor(self, body):
         self.ser.dev_put(b"$" + body + b"*%02X\n" % ((M.xor_sum(body) + 1) & 0xFF))
 
+    def records(self):
+        """Записи FLIST (depth, трек, count, імʼя) з навмисним збоєм дерева, якщо він заданий."""
+        r = list(self.folders)
+        f = self.fault
+        if f == "sum":
+            d, t, c, b = r[-1]
+            r[-1] = (d, t, c - 1, b)             # Σ кількостей на 1 менше за треків
+        elif f == "depth_jump":
+            d, t, c, b = r[4]
+            r[4] = (5, t, c, b)                  # «Бах»: depth 3 -> 5 (після «Класика» depth 2: стрибок на 3)
+        elif f == "empty_branch":
+            d, t, c, b = r[8]
+            r[8] = (1, t, c, b)                  # «Фольк» depth 2 -> 1: «Інше» (count=0) лишилась без нащадка
+        elif f == "root_depth":
+            d, t, c, b = r[0]
+            r[0] = (1, t, c, b)                  # перший запис depth 1
+        elif f == "last_zero":
+            r.append((1, self.total + 1, 0, "Порожня".encode("utf-8")))  # хвіст-порожня гілка; Σ не змінюється
+        return r
+
     def folder_of(self, n):
-        for t, c, b in self.folders:
+        for _d, t, c, b in self.folders:
             if t <= n < t + c:
                 return t, c, b
 
@@ -902,7 +1031,7 @@ class FakeModule(threading.Thread):
     def listid_frame(self):
         if not self.lid:
             return b"LISTID,0,0,0,0"
-        return b"LISTID,%d,%d,%d,0" % (self.lid, self.total, len(self.folders))
+        return b"LISTID,%d,%d,%d,%d" % (self.lid, self.total, len(self.records()), self.trunc)
 
     def full_state(self):
         fr = [("STATE,%s,%s,%s,%s" % (self.src, self.state, self.shuf, self.rep)).encode(), b"MEDIA,1,1", b"BT,disconnected,",
@@ -927,12 +1056,11 @@ class FakeModule(threading.Thread):
         return b"LIST,%d,%d,%d" % (id_, first, len(names)) + b"".join(b"," + x for x in names)
 
     def flist_body(self, first, cnt):
+        recs = self.records()
         parts, n = [], 0
-        for k in range(first - 1, min(len(self.folders), first - 1 + cnt)):
-            t, c, b = self.folders[k]
-            if self.fault == "sum" and k == len(self.folders) - 1:
-                c -= 1  # Σ кількостей на 1 менше за треків
-            rec = b",%d,%d," % (t, c) + esc(b)
+        for k in range(first - 1, min(len(recs), first - 1 + cnt)):
+            d, t, c, b = recs[k]
+            rec = b",%d,%d,%d," % (d, t, c) + esc(b)
             if len(b"FLIST,%d,%d,%d" % (self.lid, first, n + 1) + b"".join(parts) + rec) > 250:
                 break
             parts.append(rec)
@@ -960,8 +1088,8 @@ class FakeModule(threading.Thread):
             v = self.dec(a[0]) if a else None
             if v is None:
                 return self.err("bad_arg", "HELLO")
-            self.emit("READY,%s,5" % self.fw)
-            if v == 5:
+            self.emit("READY,%s,%d" % (self.fw, PROTO))
+            if v == PROTO or (self.fault == "hello5_full" and v == OLD_PROTO):  # hello5_full: збій — на HELLO,5 іде ще й стан
                 for f in self.full_state():
                     self.emit(f)
         elif name == "GET":
@@ -975,7 +1103,7 @@ class FakeModule(threading.Thread):
                 return self.err("bad_arg", name)
             if self.state_gate(name):
                 return
-            if v[0] > (self.total if name == "LIST" else len(self.folders)):
+            if v[0] > (self.total if name == "LIST" else len(self.records())):
                 return self.err("bad_arg", name)
             if name == "FLIST":
                 return self.emit(self.flist_body(v[0], v[1]))
@@ -1059,8 +1187,59 @@ class FakeModule(threading.Thread):
             time.sleep(0.003)
 
 
+class _Mem:
+    """Приймач виводу таблиці для кадрових самотестів: нічого не друкує."""
+
+    def __init__(self):
+        self.lines = []
+
+    def __call__(self, msg=""):
+        self.lines.append(msg)
+
+    def log(self, msg):
+        self.lines.append(msg)
+
+
+def rx_frames(data):
+    """Байти -> (кадри, биті, макс. довжина) тим самим приймачем Rx, що й на залізі (перевіряє XOR і <=255 Б)."""
+    rx = M.Rx(None)
+    for b in data:
+        rx._feed(b, 0.0)
+    return rx.frames, rx.bad, rx.max_len
+
+
+def frame_text(body):
+    return "$%s*%02X" % (body, M.xor_sum(body.encode("utf-8")))
+
+
+def flist_case(line, total, nfold):
+    """Один кадр FLIST ($…*XX) -> (таблиця, розібраний dict | None, биті, кадрів, макс. довжина)."""
+    fr, bad, mx = rx_frames(line.encode("utf-8") + b"\n")
+    tbl = Table(_Mem())
+    if not fr:
+        return tbl, None, bad, 0, mx
+    p = parse_flist(fr[0])
+    tbl.add(R_F_PAGES, "розбір: %s" % (p["err"] or "ok"), "кадр коректний", FAIL if p["err"] else PASS)
+    tbl.add(R_F_NAMES, "порушень: %d" % len(p["issues"]), "0", FAIL if p["issues"] else PASS)
+    flist_checks(tbl, p["items"], total, nfold)
+    return tbl, p, bad, 1, mx
+
+
+def fails_of(tbl):
+    return {r["name"] for r in tbl.rows if r["status"] == FAIL}
+
+
+SD_BODY = ("FLIST,1,1,13,0,1,0,/,1,1,0,Музика,2,1,0,Класика,3,1,3,Бах,2,4,4,Рок,2,8,1,Нова папка,1,9,0,Інше,2,9,2,Нова папка,"
+           "1,11,0,A,2,11,0,B,3,11,0,C,4,11,0,D,5,11,1,E")
+USB_BODY = ("FLIST,2,1,10,0,1,22,/,1,23,1,Музика,2,24,1,Класика,3,25,1,Бах,4,26,3,Альбом 1,1,29,2,Службові,1,31,4,Mixed,1,35,3,Rock,"
+            "1,38,500,Багато 500,1,538,698,Багато 1100")
+SD_FRAME = "$" + SD_BODY + "*61"      # реальний кадр із залізa (SD, 11 треків)
+USB_FRAME = "$" + USB_BODY + "*3A"    # реальний кадр із залізa (USB, 1 235 треків, LISTID,2,1235,10,1)
+
+
 def selftest(out):
-    """Імітований модуль: позитивні прогони (sd/SCOPE 0, usb/SCOPE 1, --no-play) і п'ять навмисних збоїв."""
+    """Без заліза. 1) парсер і перевірки дерева на двох реальних кадрах (мають PASS, XOR перевіряється) і на зіпсованих кадрах
+    (кожен дає саме свій FAIL); 2) імітований модуль v6: позитивні прогони (sd/usb/--no-play) і навмисні збої."""
     bad = 0
 
     def chk(title, ok, extra=""):
@@ -1068,11 +1247,61 @@ def selftest(out):
         bad += not ok
         out("[%s] %s %s" % ("ok" if ok else "НЕВІРНО", title, extra))
 
-    def one(title, fault=None, src="sd", scope="0", no_play=False, show=False):
+    chk("константи m5c4_frames: PROTO_VER = %d, FW_VERSION = 1.2.0" % PROTO, M.PROTO_VER == PROTO and M.FW_VERSION == "1.2.0",
+        "(%s / %s)" % (M.PROTO_VER, M.FW_VERSION))
+
+    # ---------------- 1. кадрові перевірки
+    out("")
+    out("=" * 8 + " selftest: розбір і перевірки дерева на кадрах " + "=" * 8)
+    for title, frame, total, nfold, depths, extra_ok in (
+            ("реальний кадр SD (11 треків, 13 записів)", SD_FRAME, 11, 13, [0, 1, 2, 3, 2, 2, 1, 2, 1, 2, 3, 4, 5], None),
+            ("реальний кадр USB (1235 треків, 10 записів)", USB_FRAME, 1235, 10, [0, 1, 2, 3, 4, 1, 1, 1, 1, 1], None)):
+        tbl, p, badx, nfr, mx = flist_case(frame, total, nfold)
+        chk("%s: XOR валідний, ≤255 Б (%d Б)" % (title, mx), badx == 0 and nfr == 1 and mx <= 255)
+        if p is None:
+            continue
+        chk("%s: depth = %s" % (title, depths), [d for d, _, _, _ in p["items"]] == depths)
+        chk("%s: усі перевірки PASS" % title, not fails_of(tbl) and all(r["status"] == PASS for r in tbl.rows if r["name"] not in INFO_ROWS),
+            "FAIL=%s" % sorted(fails_of(tbl)))
+        out("   дерево:")
+        for ln in tbl.tree:
+            out("     " + ln)
+    tbl, p, _, _, _ = flist_case(SD_FRAME, 11, 13)
+    chk("SD: у дереві 13 рядків, «E» на 5-му рівні відступу", len(tbl.tree) == 13 and tbl.tree[-1].startswith(" " * 10 + "E  [n=13, count=1"), tbl.tree[-1])
+    dup = tbl.get(R_I_DUP)
+    chk("SD: однакові імена «Нова папка» розрізняються шляхом (інфо)",
+        dup["status"] == INFO and "/Музика/Нова папка" in dup["value"] and "/Інше/Нова папка" in dup["value"], dup["value"])
+    tbl, p, _, _, _ = flist_case(USB_FRAME, 1235, 10)
+    chk("USB: макс. depth 4, 10 записів (інфо)", tbl.get(R_I_TREE)["value"].startswith("10 записів, макс. depth 4"), tbl.get(R_I_TREE)["value"])
+    fr0, b0, _ = rx_frames((SD_FRAME[:-2] + "60").encode("utf-8") + b"\n")
+    chk("хибна сума XOR (*60 замість *61) -> кадр відкинуто як битий", not fr0 and b0 == 1)
+    fr1, b1, _ = rx_frames(("$" + SD_BODY + "x" * 300 + "*00").encode("utf-8") + b"\n")
+    chk("кадр > 255 Б -> відкинуто як битий", not fr1 and b1 == 1)
+
+    cases = [
+        ("depth стрибає на 2 (0 -> 2)", "FLIST,1,1,2,0,1,2,/,2,3,1,X", 3, 2, {R_T_PRE}, True),
+        ("порожня гілка (count=0, далі не глибший)", "FLIST,1,1,3,0,1,2,/,1,3,0,Empty,1,3,1,B", 3, 3, {R_T_MID}, True),
+        ("Σ кількостей ≠ треків (12 замість 11)", SD_BODY, 12, 13, {R_F_SUM}, True),
+        ("перший запис depth 1", "FLIST,1,1,2,1,1,2,A,1,3,1,B", 3, 2, {R_T_ROOT}, True),
+        ("останній запис count=0", SD_BODY.replace("FLIST,1,1,13,", "FLIST,1,1,14,") + ",1,12,0,Z", 11, 14, {R_T_LAST}, True),
+        ("LISTID.папок ≠ записів (12 замість 13)", SD_BODY, 11, 12, {R_F_COUNT}, True),
+        ("дірка в діапазонах (трек 4 замість 3)", "FLIST,1,1,2,0,1,2,/,1,4,1,A", 3, 2, {R_F_RANGE}, True),
+        ("старий формат (3 поля на запис)", "FLIST,1,1,2,1,12,/,13,40,Rock", 52, 2, {R_F_PAGES}, False),
+        ("depth 16 > 15", "FLIST,1,1,2,0,1,2,/,16,3,1,X", 3, 2, {R_F_PAGES}, False),
+    ]
+    for title, body, total, nfold, want, exact in cases:
+        tbl, p, badx, nfr, _ = flist_case(frame_text(body), total, nfold)
+        got = fails_of(tbl)
+        ok = nfr == 1 and (got == want if exact else want <= got)
+        chk("збій «%s» -> %s" % (title, "саме FAIL «%s»" % "», «".join(sorted(want)) if exact else "FAIL «%s» (є й похідні)" % "», «".join(sorted(want))), ok,
+            "FAIL=%s" % sorted(got))
+
+    # ---------------- 2. імітований модуль
+    def one(title, fault=None, src="sd", scope="0", no_play=False, trunc=0):
         out("")
         out("=" * 8 + " selftest: %s " % title + "=" * 8)
         ser = FakeSerial()
-        dev = FakeModule(ser, fault=fault, scope=scope)
+        dev = FakeModule(ser, fault=fault, scope=scope, trunc=trunc)
         dev.start()
         args = SimpleNamespace(src=src, samples=12, seed=1, no_play=no_play, fw=M.FW_VERSION, list_timeout=20.0)
         code, tbl = run(args, ser, out, k=0.25)
@@ -1081,25 +1310,35 @@ def selftest(out):
         return code, tbl
 
     ds_names, ds_folders = make_dataset()
-    chk("набір імітації: ≥1200 треків, 9 папок, кирилиця/кома/% /межа 96 Б",
-        len(ds_names) >= 1200 and len(ds_folders) == 9 and max(len(n) for n in ds_names) == 96
+    chk("набір імітації: 1235 треків, 15 записів, depth до 5, кирилиця/кома/% /межа 96 Б",
+        len(ds_names) == 1235 and len(ds_folders) == 15 and max(d for d, _, _, _ in ds_folders) == 5 and max(len(n) for n in ds_names) == 96
         and any(b"," in n for n in ds_names) and any(b"%" in n for n in ds_names) and any(ord(c) > 127 for n in ds_names for c in n.decode()))
     code, tbl = one("позитивний: sd, SCOPE=0", src="sd", scope="0")
     mand = [r for r in tbl.rows if r["mand"]]
     chk("sd/SCOPE=0: усі обовʼязкові PASS, код 0", code == 0 and all(r["status"] == PASS for r in mand), "код=%d, обовʼязкових %d" % (code, len(mand)))
-    code, tbl = one("позитивний: usb, SCOPE=1", src="usb", scope="1")
-    chk("usb/SCOPE=1: усі обовʼязкові PASS, код 0", code == 0 and all(r["status"] == PASS for r in tbl.rows if r["mand"]), "код=%d" % code)
+    chk("sd: HELLO,5 -> лише READY (PASS), дерево 15 записів / depth 5, дублікат «Rock» (інфо)",
+        tbl.get(R_H4)["status"] == PASS and tbl.get(R_I_TREE)["value"].startswith("15 записів, макс. depth 5") and "«Rock» ×2" in tbl.get(R_I_DUP)["value"],
+        "%s | %s" % (tbl.get(R_I_TREE)["value"], tbl.get(R_I_DUP)["value"][:60]))
+    code, tbl = one("позитивний: usb, SCOPE=1, обрізано=1", src="usb", scope="1", trunc=1)
+    chk("usb/SCOPE=1, обрізано=1: усі обовʼязкові PASS (обрізано — INFO), код 0",
+        code == 0 and all(r["status"] == PASS for r in tbl.rows if r["mand"]) and tbl.get(R_I_TRUNC)["status"] == INFO and tbl.get(R_I_TRUNC)["value"].startswith("1"),
+        "код=%d" % code)
     code, tbl = one("позитивний: --no-play", src="sd", no_play=True)
     chk("--no-play: PLAYFILE-рядки SKIP, решта PASS, код 0",
         code == 0 and all(tbl.get(n)["status"] == SKIP for n in PLAY_ROWS) and all(r["status"] == PASS for r in tbl.rows if r["mand"]), "код=%d" % code)
-    faults = [("hole", R_L_HOLE, "дірка між сторінками"), ("dup", R_L_DUP, "дублікат"), ("sum", R_F_SUM, "Σ ≠ треків (FLIST)"),
-              ("xor", R_XOR, "хибний XOR"), ("foreign_id", R_L_ID, "сторінка з чужим id")]
-    for fault, row, title in faults:
-        code, tbl = one("збій: %s" % title, fault=fault, src="sd")
+    faults = [("hole", R_L_HOLE, "дірка між сторінками", False), ("dup", R_L_DUP, "дублікат", False), ("sum", R_F_SUM, "Σ ≠ треків (FLIST)", False),
+              ("xor", R_XOR, "хибний XOR", False), ("foreign_id", R_L_ID, "сторінка з чужим id", False),
+              ("depth_jump", R_T_PRE, "depth стрибає на 3", True), ("empty_branch", R_T_MID, "порожня гілка", True),
+              ("root_depth", R_T_ROOT, "перший запис depth 1", True), ("last_zero", R_T_LAST, "останній запис count=0", True),
+              ("hello5_full", R_H4, "HELLO,5 віддає повний стан", True)]
+    for fault, row, title, nop in faults:
+        code, tbl = one("збій: %s" % title, fault=fault, src="sd", no_play=nop)
         r = tbl.get(row)
         others = [x["name"] for x in tbl.rows if x["mand"] and x["status"] != PASS and x["name"] != row]
         chk("збій «%s» -> FAIL у рядку «%s»" % (title, row), r is not None and r["status"] == FAIL and code == 1,
             "значення: %s; код=%d; інші не-PASS: %s" % (r and r["value"], code, others or "немає"))
+        if nop:
+            chk("збій «%s»: більше жодного обовʼязкового FAIL" % title, not [x for x in others if tbl.get(x)["status"] == FAIL], "інші: %s" % (others or "немає"))
     out("")
     out("САМОТЕСТ: %s" % ("УСПІХ" if not bad else "ПРОВАЛ (%d)" % bad))
     return 1 if bad else 0
@@ -1107,7 +1346,7 @@ def selftest(out):
 
 # ---------------------------------------------------------------- main
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="M11d: перевірка списку файлів (LIST/FLIST/LISTID/PLAYFILE, proto_ver=5) на залізі по UART1")
+    ap = argparse.ArgumentParser(description="M11d/M12c: перевірка списку файлів і дерева папок (LIST/FLIST/LISTID/PLAYFILE, proto_ver=6) на залізі по UART1")
     ap.add_argument("port", nargs="?", help="COM-порт USB-UART адаптера на UART1 модуля, напр. COM7")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--src", choices=("sd", "usb"), help="яке джерело перевіряти (обовʼязково без --selftest)")
@@ -1116,7 +1355,7 @@ def main(argv=None):
     ap.add_argument("--no-play", action="store_true", help="без PLAYFILE (рядки г і д для PLAYFILE дають SKIP, у код виходу не входять)")
     ap.add_argument("--fw", default=M.FW_VERSION, help="очікувана версія прошивки в READY (за замовч. %s)" % M.FW_VERSION)
     ap.add_argument("--list-timeout", type=float, default=60.0, help="мʼякий ліміт очікування LISTID після SRC, с (за замовч. 60)")
-    ap.add_argument("--selftest", action="store_true", help="самотест на імітованому модулі (без порту)")
+    ap.add_argument("--selftest", action="store_true", help="самотест без заліза: кадри (реальні й зіпсовані) + імітований модуль v6; порт, якщо заданий, ігнорується")
     args = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")

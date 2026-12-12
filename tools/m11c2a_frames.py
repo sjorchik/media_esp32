@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M11c2a/M11c2b: кадри S3 -> WROOM з РЕАЛЬНОЮ сумою XOR для ручної перевірки по UART1 (921600 8N1, кінець рядка LF).
+"""M11c2a/M11c2b/M12c (proto 6): кадри S3 -> WROOM з РЕАЛЬНОЮ сумою XOR для ручної перевірки по UART1 (921600 8N1, кінець рядка LF).
 Використання: python tools/m11c2a_frames.py            — друкує таблицю
               python tools/m11c2a_frames.py --check '$LIST,1,16*34'   — перевірити суму чужого кадру
               python tools/m11c2a_frames.py --frame PLAYFILE,57,12    — кадр із порахованою сумою для довільного BODY (M11c2b)
@@ -24,8 +24,8 @@ def check(fr: str) -> bool:
 
 ROWS = [
     # (тест, BODY, очікування)
-    ("HELLO (proto_ver 5)", "HELLO,5", "READY,1.1.1,5 + повний стан: STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID, [TRACK, FOLDER, META, TIME]"),
-    ("HELLO,4 (чужа версія)", "HELLO,4", "лише READY,1.1.1,5 (без стану й ERR)"),
+    ("HELLO (proto_ver 6)", "HELLO,6", "READY,1.2.0,6 + повний стан: STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID, [TRACK, FOLDER, META, TIME]"),
+    ("HELLO,5 (чужа версія)", "HELLO,5", "лише READY,1.2.0,6 (без стану й ERR)"),
     ("GET", "GET", "те саме без READY"),
     ("src=sd", "SRC,sd", "STATE,sd,scan; після скану LISTID,<id>,… ПЕРЕД TRACK"),
     ("src=usb", "SRC,usb", "STATE,usb,scan; після скану (чекати LISTID≠0 або STATE,usb,play|idle, доки йде HB; контракт, розд. 6) LISTID,<id>,… ПЕРЕД TRACK"),
@@ -33,7 +33,7 @@ ROWS = [
     ("src=off", "SRC,off", "LISTID,0,0,0,0 (якщо був чинний список), STATE,off,idle"),
     ("LIST,1,16", "LIST,1,16", "один кадр LIST,<id>,1,<n≥1>,імена… (n ≤ 16)"),
     ("LIST,1201,32 (USB, ≈1235 треків)", "LIST,1201,32", "LIST,<id>,1201,<n≥1>,… (n ≤ 32; хвіст)"),
-    ("FLIST,1,8", "FLIST,1,8", "FLIST,<id>,1,<n≥1>,<трек>,<кількість>,<імʼя>,…"),
+    ("FLIST,1,8", "FLIST,1,8", "FLIST,<id>,1,<n≥1>,<глибина>,<трек>,<кількість>,<імʼя>,… (v6: 4 поля на запис; pre-order; корінь «/» depth 0 першим; count=0 — проміжна папка; запис ≤ 250 Б, n може бути < 8)"),
     ("LIST за межею", "LIST,5000,1", "ERR,bad_arg,LIST (якщо треків < 5000)"),
     ("FLIST за межею", "FLIST,999,1", "ERR,bad_arg,FLIST"),
     ("LIST,0,5 (синтаксис)", "LIST,0,5", "ERR,bad_arg,LIST — навіть у scan/bt"),
@@ -71,4 +71,3 @@ if __name__ == "__main__":
     w = max(len(r[0]) for r in ROWS)
     for name, body, exp in ROWS:
         print("%-*s  %-24s  -> %s" % (w, name, frame(body), exp))
-

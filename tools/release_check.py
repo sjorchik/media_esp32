@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""M9 (п. 4): єдина команда перевірки релізу медіамодуля по UART1 (працює на реліз-збірці, DBG не використовує).
+"""M9 (п. 4) / M12c: єдина команда перевірки релізу медіамодуля (fw 1.2.0, proto 6) по UART1 (працює на реліз-збірці, DBG не використовує).
 
 Підключення: USB-UART адаптер (3,3 В) до UART1 модуля: адаптер TX -> GPIO32, адаптер RX <- GPIO33, GND; S3 ВІДʼЄДНАНИЙ;
 телефон поблизу має мати вимкнений Bluetooth (потік BTPAIR/BTFORGET перевіряється без телефона). 921600 8N1.
 
-  python tools/release_check.py COMx [--usb] [--fw 1.1.1] [--idle-secs 60] [--repeat 3] [--cycles 10]
+  python tools/release_check.py COMx [--usb] [--fw 1.2.0] [--idle-secs 60] [--repeat 3] [--cycles 10]
   python tools/release_check.py --selftest        (самотест на імітованому модулі, без портів)
 
 Етапи (кожна перевірка — рядок єдиної таблиці PASS/FAIL/SKIP/INFO у кінці):
@@ -13,7 +13,7 @@
                  без --usb: --usb-expected 0, з --usb: --usb-expected 1 --usb-flash (флешка з mp3 має стояти в гнізді);
                  src_sd_nomedia[_repeat] і scope_nav дають SKIP, якщо немає вийнятої картки / картки з ≥2 папками (як і раніше)
   2 m4c2_hotplug (лише з --usb, інтерактивно: скрипт просить вставити/вийняти флешку) insert/remove, src_latency, cmd_latency
-  3 ready        HELLO,5 → перший кадр РІВНО READY,<fw>,5 (fw = 1.1.1), далі повний стан (з LISTID)
+  3 ready        HELLO,6 → перший кадр РІВНО READY,<fw>,6 (fw = 1.2.0), далі повний стан (з LISTID); HELLO,1..5 (чужі версії) → лише READY,<fw>,6 — етап 1, сценарій hello_wrong_ver
   4 get_full     GET при src=off: рівно STATE, MEDIA, BT, SCOPE, AUTOSTART, LISTID (0,0,0,0); з активним джерелом (usb з --usb, інакше sd, якщо картка є;
                  інакше SKIP): далі TRACK, FOLDER, META, TIME у цьому порядку (LISTID — перед TRACK)
   5 scope_echo   відлуння SCOPE/AUTOSTART лише при зміні, bad_arg, повний стан на GET/HELLO (сценарій scope_autostart із m5c4_frames;
@@ -21,6 +21,8 @@
   6 bt_flow      BTPAIR/BTFORGET без телефона (bt_pair_state, bt_forget, bt_pair із m5c4_frames; BTFORGET стирає збереженого телефона)
   7 no_reboot    --idle-secs (60) спокою: жодного READY, HB без пропусків seq і без пауз > 1,5 с
   8 final        увесь прогін: усі кадри валідні, HB без пропусків seq
+  9 list         (M12c) tools/m11_list_check.py на тому самому порту (приймач етапів 1–8 уже зупинено): --src usb з --usb, інакше --src sd (якщо є картка;
+                 без носія SKIP): список, дерево папок FLIST (depth), HELLO,5, PLAYFILE. PASS лише якщо «СПИСОК ПЕРЕВІРЕНО» (усі обовʼязкові рядки PASS)
 Код виходу: 0 — немає FAIL; 1 — є FAIL; 2 — не вдалось відкрити порт / немає HB / не зайшла передумова.
 """
 import argparse
@@ -33,6 +35,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import m4c2_hotplug as H  # noqa: E402
 import m5c4_frames as M  # noqa: E402
+import m11_list_check as L  # noqa: E402  (етап 9: перевірка списку/дерева папок v6)
 
 PASS, FAIL, SKIP, INFO = M.PASS, M.FAIL, M.SKIP, M.INFO
 OWN_STAGES = {"scope_autostart", "bt_pair_state", "bt_forget", "bt_pair", "final"}  # у m5c4-етапі пропускаємо: йдуть окремо
@@ -42,6 +45,7 @@ FULL_ACTIVE = ["STATE", "MEDIA", "BT", "SCOPE", "AUTOSTART", "LISTID", "TRACK", 
 class Table:
     def __init__(self):
         self.rows = []
+        self.list_src = None  # джерело для етапу 9 (usb | sd | None — немає носія); ставить run_checks
 
     def add(self, stage, name, status, detail):
         self.rows.append((stage, name, status, detail))
@@ -73,7 +77,7 @@ def run_scn(tbl, stage, ctx, name, fn):
 
 # ---------------------------------------------------------------- власні перевірки
 def check_ready(ctx, fw):
-    """HELLO,5 → перший не-HB кадр РІВНО READY,<fw>,5; далі STATE (повний стан, v5: з LISTID)."""
+    """HELLO,6 → перший не-HB кадр РІВНО READY,<fw>,6; далі STATE (повний стан, v5+: з LISTID)."""
     fr = M.cmd(ctx, "HELLO,%d" % M.PROTO_VER)
     if not fr:
         return FAIL, "HELLO,%d без відповіді" % M.PROTO_VER
@@ -205,6 +209,7 @@ def run_checks(ctx, args, tbl, m5c4_only=None):
         src = "sd" if sd_on else None
         if src is None:
             tbl.add("get_full", "GET src=sd", SKIP, "без --usb і без картки SD: активного джерела немає (вставте картку з mp3 й повторіть)")
+    tbl.list_src = src  # етап 9 (m11_list_check) бере це джерело
     if src:
         run_scn(tbl, "get_full", ctx, "GET src=%s" % src, lambda c: check_get_active(c, src))
     # 5. SCOPE/AUTOSTART
@@ -217,6 +222,32 @@ def run_checks(ctx, args, tbl, m5c4_only=None):
     # 8. підсумок кадрів
     run_scn(tbl, "final", ctx, "усі кадри / HB", M.sc_final)
     return True
+
+
+def run_list_stage(ser, args, tbl, k=1.0, list_timeout=60.0):
+    """Етап 9 (M12c): m11_list_check на тому самому порту після зупинки приймача етапів 1–8 (два приймача на одному порту не можна).
+    PASS лише якщо в m11_list_check усі обовʼязкові рядки PASS (код 0); код 1/2 → FAIL. Без носія (tbl.list_src = None) → SKIP."""
+    src = tbl.list_src
+    if src is None:
+        tbl.add("list", "m11_list_check", SKIP, "немає носія: вставте картку SD з mp3 або запустіть з --usb")
+        return
+    name = "m11_list_check --src %s" % src
+    out = L.Out(L.new_log_path())
+    try:
+        la = SimpleNamespace(src=src, samples=12, seed=1, no_play=False, fw=args.fw, list_timeout=list_timeout)
+        code, lt = L.run(la, ser, out, k)
+    except Exception as e:  # noqa: BLE001
+        tbl.add("list", name, FAIL, "виняток: %r" % e)
+        return
+    finally:
+        out.close()
+    n_pass = sum(1 for r in lt.rows if r["status"] == PASS)
+    if code == 0:
+        tbl.add("list", name, PASS, "СПИСОК ПЕРЕВІРЕНО: PASS %d, обовʼязкових не PASS 0; лог %s" % (n_pass, os.path.basename(out.path)))
+    else:
+        names = [r["name"] for r in lt.bad()][:2]
+        tbl.add("list", name, FAIL, "код %d; обовʼязкові не PASS: %d%s; лог %s" % (
+            code, len(lt.bad()), (" (" + "; ".join(names) + ")") if names else "", os.path.basename(out.path)))
 
 
 def main(argv=None):
@@ -264,7 +295,13 @@ def main(argv=None):
             pass
         rx.stop_flag = True
         rx.join(1.0)
-        ser.close()
+        if not ok:
+            ser.close()
+    if ok:  # етап 9 на тому самому порту (приймач етапів 1–8 уже зупинено)
+        try:
+            run_list_stage(ser, args, tbl)
+        finally:
+            ser.close()
     for s in tbl.render():
         print(s)
     print("Тривалість %.0f с; кадрів від модуля: %d, биті: %d" % (time.monotonic() - t0, rx.count(), rx.bad))
@@ -324,7 +361,7 @@ class FakeSerial:
 class FakeModule(threading.Thread):
     """Імітує поведінку модуля за контрактом (лише те, що потрібне вибраним сценаріям). fw/reboot_at — для негативних тестів."""
 
-    def __init__(self, ser, fw="1.1.1", sd=0, usb=0, usb_state_order=None, reboot_after=None, drop_hb_after=None):
+    def __init__(self, ser, fw=M.FW_VERSION, sd=0, usb=0, usb_state_order=None, reboot_after=None, drop_hb_after=None):
         super().__init__(daemon=True)
         self.ser, self.fw, self.sd, self.usb = ser, fw, sd, usb
         self.order = usb_state_order  # None — правильний порядок GET; список — підміна порядку (негативний тест)
@@ -361,8 +398,8 @@ class FakeModule(threading.Thread):
             except (ValueError, IndexError):
                 self.emit("ERR", "bad_arg", "HELLO")
                 return
-            self.emit("READY", self.fw, "5")
-            if v == 5:
+            self.emit("READY", self.fw, str(M.PROTO_VER))
+            if v == M.PROTO_VER:
                 for n, ar in self.full_state():
                     self.emit(n, *ar)
         elif name == "GET":
@@ -452,7 +489,7 @@ class FakeModule(threading.Thread):
                     self.emit("TIME", str(int(now - self.t0)), "200")
             if self.reboot_after and not rebooted and now - self.t0 > self.reboot_after:
                 rebooted = True
-                self.emit("READY", self.fw, "5")
+                self.emit("READY", self.fw, str(M.PROTO_VER))
             time.sleep(0.005)
 
 
@@ -471,7 +508,7 @@ def selftest():
         dev.start()
         rx = M.Rx(ser)
         rx.start()
-        margs = SimpleNamespace(usb_expected=usb, usb_flash=False, expect_title=None, max_next=5, fw="1.1.1")
+        margs = SimpleNamespace(usb_expected=usb, usb_flash=False, expect_title=None, max_next=5, fw=M.FW_VERSION)
         return ser, dev, rx, M.Ctx(ser, rx, margs)
 
     def close(dev, rx):
@@ -483,7 +520,7 @@ def selftest():
     H.ask = lambda text: ""  # без інтерактиву
     sub = {"precond", "hello", "hello_wrong_ver", "get", "media_usb", "src_off_idem"}
     # 1) позитивний прогін з імітованою флешкою (повний стан із TRACK/FOLDER/META/TIME) і коротким спокоєм
-    args = SimpleNamespace(usb=False, fw="1.1.1", idle_secs=3.0, repeat=1, cycles=1)
+    args = SimpleNamespace(usb=False, fw=M.FW_VERSION, idle_secs=3.0, repeat=1, cycles=1)
     ser, dev, rx, ctx = prep(1)
     tbl = Table()
     ctx.args.usb_expected = 1
@@ -492,7 +529,7 @@ def selftest():
         ok = run_checks(ctx, args, tbl, m5c4_only=sub)
         chk("повний прогін (без --usb, sd=0): без FAIL", ok and not tbl.bad(), "FAIL=%s" % [(r[1], r[3]) for r in tbl.bad()])
         names = [(r[0], r[1]) for r in tbl.rows]
-        for want in (("ready", "READY,1.1.1,5"), ("get_full", "GET src=off"), ("scope_echo", "SCOPE/AUTOSTART"), ("bt_flow", "bt_pair_state"),
+        for want in (("ready", "READY,%s,%d" % (M.FW_VERSION, M.PROTO_VER)), ("get_full", "GET src=off"), ("scope_echo", "SCOPE/AUTOSTART"), ("bt_flow", "bt_pair_state"),
                      ("bt_flow", "bt_forget"), ("bt_flow", "bt_pair"), ("no_reboot", "3 с спокою"), ("final", "усі кадри / HB")):
             chk("є рядок %s/%s" % want, want in names)
         chk("get_full/GET src=sd = SKIP (картки немає)", any(r[0] == "get_full" and r[1] == "GET src=sd" and r[2] == SKIP for r in tbl.rows))
@@ -508,7 +545,7 @@ def selftest():
     try:
         M.send(ctx, "SRC,off")
         time.sleep(0.5)
-        st, det = check_ready(ctx, "1.1.1")
+        st, det = check_ready(ctx, M.FW_VERSION)
         chk("стара fw=0.3.0 → READY-перевірка FAIL", st == FAIL, det)
         st, det = M.sc_hello(Ctx_with_base(ctx))
         chk("m5c4 sc_hello з fw=0.3.0 → FAIL", st == FAIL, det)
@@ -538,6 +575,24 @@ def selftest():
         chk("спокій без подій → no_reboot PASS", st == PASS, det)
     finally:
         close(dev, rx)
+    # 3) етап 9 (M12c): m11_list_check на тому самому порту; імітований модуль v6 із m11_list_check (дерево папок)
+    tb = Table()
+    run_list_stage(None, SimpleNamespace(fw=M.FW_VERSION), tb)
+    chk("етап 9 без носія (list_src=None) → SKIP", tb.rows[-1][0] == "list" and tb.rows[-1][2] == SKIP, tb.rows[-1][3])
+    for fault, want, title in ((None, PASS, "дерево v6 без збоїв → PASS"), ("depth_jump", FAIL, "depth стрибає на 3 → FAIL"),
+                               ("sum", FAIL, "Σ кількостей ≠ треків → FAIL")):
+        ser = L.FakeSerial()
+        dev = L.FakeModule(ser, fault=fault)
+        dev.start()
+        tb = Table()
+        tb.list_src = "sd"
+        try:
+            run_list_stage(ser, SimpleNamespace(fw=M.FW_VERSION), tb, k=0.25, list_timeout=20.0)
+        finally:
+            dev.stop_flag = True
+            dev.join(1.0)
+        r = tb.rows[-1]
+        chk("етап 9: %s" % title, r[0] == "list" and r[2] == want, "%s: %s" % (r[2], r[3]))
     print("САМОТЕСТ: %s" % ("УСПІХ" if not bad else "ПРОВАЛ (%d)" % bad))
     return 1 if bad else 0
 
@@ -550,4 +605,3 @@ def Ctx_with_base(ctx):
 
 if __name__ == "__main__":
     sys.exit(main())
-
