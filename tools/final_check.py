@@ -49,9 +49,9 @@ PROBE_MIN_SAMPLES = 10     # крок 3: за 180 с очікується ≈18 
 BOOT_GRACE_S = 15.0        # банер/rst у перші 15 с UART0-логу — старт прогону, а не перезавантаження посеред нього
 
 GIT_TEXT = [
-    'git add -A; git commit -m "M9b"',
-    "git tag m9b-ok",
-    'git tag -a release-1 -m "media module 1.0.0, proto 4"',
+    'git add -A; git commit -m "<крок>"',
+    "git tag <крок>-ok",
+    'git tag -a release-<N> -m "media module <fw>, proto <proto>"',
     "git push origin main --tags",
 ]
 
